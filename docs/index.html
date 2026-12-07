@@ -23,19 +23,18 @@
   header p{margin:0;color:var(--muted);font-size:13px}
   .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin:12px 0}
   .card h2{font-size:16px;margin:0 0 6px}
-  .subbox{background:#0e1627;border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:12px}
-  .subbox h3{font-size:14px;margin:0 0 6px;color:var(--accent)}
+  .card h3{font-size:14px;margin:14px 0 4px;color:var(--accent)}
   .hint{color:var(--muted);font-size:13px;margin:2px 0 10px}
   label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
   input,select{width:100%;padding:12px;border-radius:12px;border:1px solid var(--line);
-    background:#0b1220;color:var(--text);font-size:16px;font-family:inherit}
+    background:#0e1627;color:var(--text);font-size:16px;font-family:inherit}
   input[type=time]{direction:ltr;text-align:center}
   input[dir=ltr]{direction:ltr;text-align:left}
   button{font-family:inherit;font-size:15px;border:0;border-radius:12px;padding:13px 16px;cursor:pointer;
-    background:var(--blue);color:#fff;width:100%;margin-top:10px}
+    background:var(--blue);color:#fff;width:100%;margin-top:10px;transition:opacity .15s}
   button.gold{background:var(--accent);color:#1a1405;font-weight:bold}
   button.ghost{background:transparent;border:1px solid var(--line);color:var(--text)}
-  button:disabled{opacity:.5}
+  button:disabled{opacity:.5;cursor:not-allowed}
   .row{display:flex;gap:10px;align-items:end}
   .row > *{flex:1}
   .row button{flex:0 0 auto;width:auto;margin:0}
@@ -47,9 +46,9 @@
   .dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-left:8px;background:#777}
   .dot.success{background:var(--green)} .dot.failure{background:var(--red)} .dot.progress{background:var(--yellow)}
   details summary{cursor:pointer;color:var(--muted);font-size:13px;margin-top:8px}
+  hr{border:0;border-top:1px solid var(--line);margin:14px 0}
   #toast{position:fixed;left:14px;right:14px;bottom:calc(16px + env(safe-area-inset-bottom,0));background:#222c44;
     border:1px solid var(--line);padding:12px 14px;border-radius:12px;display:none;z-index:9;text-align:center}
-  .badge{display:inline-block;background:#1d2a44;border:1px solid var(--line);border-radius:8px;padding:4px 10px;font-size:13px;color:var(--green);margin-top:8px}
 </style>
 </head>
 <body>
@@ -62,7 +61,7 @@
   <h2>۱. اتصال به GitHub</h2>
   <p class="hint">فقط یک بار پر می‌شود و روی همین دستگاه می‌ماند.</p>
   <label>نام کاربری GitHub</label>
-  <input id="owner" dir="ltr" autocapitalize="off" autocomplete="off" placeholder="Alidoosti3767">
+  <input id="owner" dir="ltr" autocapitalize="off" autocomplete="off" placeholder="username">
   <label>نام مخزن (repository)</label>
   <input id="repo" dir="ltr" autocapitalize="off" autocomplete="off" placeholder="SFX_NEWS">
   <label>توکن دسترسی <bdi dir="ltr">(github_pat_...)</bdi></label>
@@ -77,7 +76,7 @@
 <section class="card">
   <h2>۲. دکمه ۱: اخبار فوری (News / Hot Story)</h2>
   <p class="hint">با زدن این دکمه، کامپیوتر بخش اخبار فوری فارکس فکتوری را چک می‌کند و اگر خبر قرمز یا نارنجی جدیدی منتشر شده باشد در کانال می‌فرستد.</p>
-  <button id="btnNews" class="gold">بررسی و ارسال اخبار فوری (News / Hot Story)</button>
+  <button id="sendNews" class="gold">بررسی و ارسال اخبار فوری (News / Hot Story)</button>
   <div class="status" id="newsStatus"></div>
 </section>
 
@@ -85,29 +84,29 @@
   <h2>۳. دکمه ۲: قیمت واقعی تقویم (Actual)</h2>
   <p class="hint">برای کارکرد این بخش، پنجره <b dir="ltr">START_SFX_AGENT.bat</b> روی کامپیوتر باز باشد.</p>
 
-  <div class="subbox">
-    <h3>قسمت اول: بررسی همین لحظه</h3>
-    <p class="hint">همین الان جدول تقویم را چک می‌کند و اگر نتیجه واقعی منتشر شده باشد در کانال می‌گذارد.</p>
-    <button id="btnActualNow" class="gold">بررسی و ارسال قیمت واقعی همین لحظه</button>
-    <button id="btnActualForce" class="ghost">ارسال دوباره همین لحظه (حتی اگر قبلاً رفته)</button>
-    <div class="status" id="actualNowStatus"></div>
-  </div>
+  <h3>قسمت اول: بررسی همین لحظه</h3>
+  <p class="hint">همین الان جدول تقویم را چک می‌کند و اگر نتیجه واقعی منتشر شده باشد در کانال می‌گذارد.</p>
+  <button id="sendActual" class="gold">بررسی و ارسال قیمت واقعی همین لحظه</button>
+  <button id="sendForce" class="ghost">ارسال دوباره همین لحظه (حتی اگر قبلاً رفته)</button>
+  <div class="status" id="actualStatus"></div>
 
-  <div class="subbox">
-    <h3>قسمت دوم: تنظیم ساعت دقیق برای همین روز</h3>
-    <p class="hint">یک ساعت به <b>وقت ایران</b> انتخاب کنید؛ کامپیوتر دقیقاً رأس همان ساعت تقویم امروز را چک می‌کند و اگر جواب خبر آمده بود در کانال می‌فرستد.</p>
-    <div class="row">
-      <div><label>ساعت بررسی امروز (وقت ایران)</label><input id="todayTime" type="time" value="17:00"></div>
-      <button id="btnSetTodayTime">تنظیم ساعت امروز</button>
+  <hr>
+
+  <h3>قسمت دوم: تنظیم ساعت دقیق برای همین روز</h3>
+  <p class="hint">یک ساعت به <b>وقت ایران</b> انتخاب کنید؛ کامپیوتر دقیقاً رأس همان ساعت تقویم امروز را چک می‌کند و اگر جواب خبر آمده بود در کانال می‌فرستد.</p>
+  <div class="row">
+    <div>
+      <label>ساعت بررسی امروز (وقت ایران)</label>
+      <input id="todayTime" type="time" value="17:00">
     </div>
-    <div id="activeScheduleInfo"></div>
-    <div class="status" id="scheduleStatus"></div>
+    <button id="saveTodayTimer">تنظیم ساعت امروز</button>
   </div>
+  <div class="status" id="timerStatus"></div>
 </section>
 
 <section class="card">
   <h2>آخرین اجراها در GitHub</h2>
-  <div id="runs"><div class="hint">برای دیدن فهرست، اتصال را تنظیم کنید.</div></div>
+  <div id="runs"><div class="empty">برای دیدن فهرست، اتصال را تنظیم کنید.</div></div>
   <button id="refresh" class="ghost">به‌روزرسانی</button>
 </section>
 
@@ -118,14 +117,18 @@
 const $ = id => document.getElementById(id);
 const LS = { get: k => localStorage.getItem("sfx_" + k) || "", set: (k, v) => localStorage.setItem("sfx_" + k, v) };
 const CONFIG_FILE = "schedule.json", WORKFLOW = "actuals.yml";
-let cfg = { mode: "manual", times: [], window_minutes: 10, check_now: "", today_target: null };
+let cfg = { mode: "manual", times: [], window_minutes: 10, check_now: "", today_check_time: "", today_check_date: "" };
 let cfgSha = null;
 
 function toast(msg, ms = 3200) {
   const t = $("toast"); t.textContent = msg; t.style.display = "block";
   clearTimeout(toast._t); toast._t = setTimeout(() => t.style.display = "none", ms);
 }
-function setStatus(id, msg, ok) { const e = $(id); e.textContent = msg || ""; e.className = "status " + (ok === true ? "ok" : ok === false ? "bad" : ""); }
+function setStatus(id, msg, ok) {
+  const e = $(id);
+  e.textContent = msg || "";
+  e.className = "status " + (ok === true ? "ok" : ok === false ? "bad" : "");
+}
 const b64enc = s => btoa(unescape(encodeURIComponent(s)));
 const b64dec = s => decodeURIComponent(escape(atob(s.replace(/\s/g, ""))));
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "'" }[c]));
@@ -137,122 +140,105 @@ async function gh(path, opts = {}) {
   const url = `https://api.github.com/repos/${owner}/${repo}` + (path ? "/" + path : "");
   return fetch(url, {
     ...opts,
-    headers: { Authorization: "Bearer " + token, Accept: "application/vnd.github+json", ...(opts.headers || {}) }
+    headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", ...(opts.headers || {}) }
   });
 }
 
 function getIranDateStr() {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Tehran", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
-}
-
-function renderTargetBadge() {
-  const box = $("activeScheduleInfo");
-  const t = cfg.today_target;
-  const today = getIranDateStr();
-  if (t && t.date === today && t.time && !t.done) {
-    box.innerHTML = `<div class="badge">⏰ ساعت تنظیم‌شده برای امروز: <b dir="ltr">${esc(t.time)}</b> (در انتظار رسیدن ساعت)</div>`;
-  } else if (t && t.date === today && t.time && t.done) {
-    box.innerHTML = `<div class="badge" style="color:var(--muted)">✅ ساعت <b dir="ltr">${esc(t.time)}</b> امروز بررسی شد.</div>`;
-  } else {
-    box.innerHTML = "";
-  }
+  const now = new Date();
+  const iranTime = new Date(now.getTime() + (3.5 * 3600 * 1000));
+  return iranTime.toISOString().slice(0, 10);
 }
 
 async function loadConfig() {
   const r = await gh(`contents/${CONFIG_FILE}?ref=main&t=${Date.now()}`);
-  if (r.status === 404) { cfgSha = null; renderTargetBadge(); return; }
+  if (r.status === 404) { cfgSha = null; return; }
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   const j = await r.json();
   cfgSha = j.sha;
-  const d = JSON.parse(b64dec(j.content));
-  cfg = { ...cfg, ...d };
-  if (cfg.today_target && cfg.today_target.time) {
-    $("todayTime").value = cfg.today_target.time;
+  const loaded = JSON.parse(b64dec(j.content));
+  cfg = { ...cfg, ...loaded };
+  if (cfg.today_check_time) $("todayTime").value = cfg.today_check_time;
+  if (cfg.today_check_time && cfg.today_check_date === getIranDateStr()) {
+    setStatus("timerStatus", `⏰ ساعت تنظیم‌شده امروز: ${cfg.today_check_time} (وقت ایران)`, true);
   }
-  renderTargetBadge();
 }
 
-async function saveConfig(commitMsg) {
-  const { owner, repo, token } = conn();
-  if (!owner || !repo || !token) { toast("ابتدا اتصال به GitHub را کامل کنید."); return false; }
-  const body = { message: commitMsg, content: b64enc(JSON.stringify(cfg, null, 2)), branch: "main" };
+async function saveConfig(commitMsg = "update schedule") {
+  const rGet = await gh(`contents/${CONFIG_FILE}?ref=main&t=${Date.now()}`);
+  if (rGet.ok) {
+    const j = await rGet.json();
+    cfgSha = j.sha;
+    const latest = JSON.parse(b64dec(j.content));
+    cfg = { ...latest, ...cfg };
+  }
+  const body = { message: commitMsg, branch: "main", content: b64enc(JSON.stringify(cfg, null, 2)) };
   if (cfgSha) body.sha = cfgSha;
   const r = await gh(`contents/${CONFIG_FILE}`, { method: "PUT", body: JSON.stringify(body) });
   if (!r.ok) {
     const err = await r.json().catch(() => ({}));
     throw new Error(err.message || `HTTP ${r.status}`);
   }
-  const j = await r.json();
-  cfgSha = j.content.sha;
-  return true;
+  const res = await r.json();
+  cfgSha = res.content.sha;
 }
 
 async function waitAgentReply(cmdId, statusElId) {
-  setStatus(statusElId, "⏳ دستور ارسال شد؛ در انتظار پاسخ کامپیوتر (تا ۴۵ ثانیه)...", null);
+  setStatus(statusElId, "⏳ دستور ارسال شد؛ در انتظار پاسخ کامپیوتر (حداکثر ۳۰ ثانیه)...", null);
   for (let i = 0; i < 15; i++) {
-    await new Promise(res => setTimeout(res, 3000));
+    await new Promise(r => setTimeout(r, 2500));
     try {
       const r = await gh(`contents/data/agent_last.json?ref=main&t=${Date.now()}`);
       if (!r.ok) continue;
       const j = await r.json();
-      const st = JSON.parse(b64dec(j.content));
-      if (st.command === cmdId) {
-        if (st.status === "sent") {
-          setStatus(statusElId, "✅ " + st.message, true);
-        } else if (st.status === "nothing") {
-          setStatus(statusElId, "ℹ️ " + st.message, true);
-        } else {
-          setStatus(statusElId, "❌ " + st.message, false);
-        }
+      const data = JSON.parse(b64dec(j.content));
+      if (data.command === cmdId) {
+        const isOk = data.status === "sent" || data.status === "nothing";
+        setStatus(statusElId, (data.status === "sent" ? "✅ " : data.status === "nothing" ? "ℹ️ " : "❌ ") + data.message, isOk);
         return;
       }
     } catch (_) {}
   }
-  setStatus(statusElId, "⚠️ کامپیوتر پاسخ نداد (مطمئن شوید START_SFX_AGENT.bat باز است).", false);
+  setStatus(statusElId, "⚠️ پاسخی از کامپیوتر دریافت نشد. مطمئن شوید START_SFX_AGENT.bat باز است.", false);
 }
 
-async function sendInstantCommand(type, statusElId, btnId) {
-  const btn = $(btnId);
-  btn.disabled = true;
+async function triggerAgent(suffix, statusElId, btnIds) {
+  const { owner, repo, token } = conn();
+  if (!owner || !repo || !token) return toast("ابتدا اتصال به GitHub را کامل کنید.");
+  btnIds.forEach(id => $(id).disabled = true);
   try {
-    await loadConfig();
-    const cmdId = `${type}|${Date.now()}`;
+    const cmdId = Date.now() + suffix;
     cfg.check_now = cmdId;
-    const ok = await saveConfig(`command: ${type}`);
-    if (ok) {
-      await waitAgentReply(cmdId, statusElId);
-    }
+    await saveConfig("trigger agent command: " + suffix);
+    await waitAgentReply(cmdId, statusElId);
   } catch (e) {
-    setStatus(statusElId, "خطا: " + e.message, false);
+    setStatus(statusElId, "خطا در ارسال دستور: " + e.message, false);
   } finally {
-    btn.disabled = false;
+    btnIds.forEach(id => $(id).disabled = false);
   }
 }
 
-$("btnNews").onclick = () => sendInstantCommand("news", "newsStatus", "btnNews");
-$("btnActualNow").onclick = () => sendInstantCommand("actual", "actualNowStatus", "btnActualNow");
-$("btnActualForce").onclick = () => sendInstantCommand("actual_force", "actualNowStatus", "btnActualForce");
+$("sendNews").onclick = () => triggerAgent("|news", "newsStatus", ["sendNews"]);
+$("sendActual").onclick = () => triggerAgent("", "actualStatus", ["sendActual", "sendForce"]);
+$("sendForce").onclick = () => triggerAgent("|force", "actualStatus", ["sendActual", "sendForce"]);
 
-$("btnSetTodayTime").onclick = async () => {
-  const tVal = $("todayTime").value;
-  if (!tVal) { toast("لطفاً یک ساعت انتخاب کنید."); return; }
-  const btn = $("btnSetTodayTime");
-  btn.disabled = true;
-  setStatus("scheduleStatus", "در حال ثبت ساعت...", null);
+$("saveTodayTimer").onclick = async () => {
+  const { owner, repo, token } = conn();
+  if (!owner || !repo || !token) return toast("ابتدا اتصال به GitHub را کامل کنید.");
+  const t = $("todayTime").value;
+  if (!t) return toast("لطفاً یک ساعت معتبر انتخاب کنید.");
+  $("saveTodayTimer").disabled = true;
+  setStatus("timerStatus", "در حال ثبت ساعت امروز...", null);
   try {
-    await loadConfig();
-    const today = getIranDateStr();
-    cfg.today_target = { date: today, time: tVal, done: false };
-    const ok = await saveConfig(`set today target time ${tVal}`);
-    if (ok) {
-      renderTargetBadge();
-      setStatus("scheduleStatus", `✅ ساعت ${tVal} برای امروز تنظیم شد. کامپیوتر رأس این ساعت بررسی می‌کند.`, true);
-      toast("ساعت بررسی امروز ثبت شد");
-    }
+    const todayStr = getIranDateStr();
+    cfg.today_check_time = t;
+    cfg.today_check_date = todayStr;
+    await saveConfig(`set today timer ${t}`);
+    setStatus("timerStatus", `✅ ثبت شد! کامپیوتر امروز (${todayStr}) رأس ساعت ${t} به وقت ایران چک می‌کند.`, true);
   } catch (e) {
-    setStatus("scheduleStatus", "خطا: " + e.message, false);
+    setStatus("timerStatus", "خطا: " + e.message, false);
   } finally {
-    btn.disabled = false;
+    $("saveTodayTimer").disabled = false;
   }
 };
 
@@ -261,45 +247,46 @@ async function loadRuns() {
   const { owner, repo, token } = conn();
   if (!owner || !repo || !token) return;
   try {
-    const r = await gh(`actions/workflows/${WORKFLOW}/runs?per_page=5`);
-    if (!r.ok) { box.innerHTML = `<div class="hint">خطا در دریافت اجراها (${r.status})</div>`; return; }
+    const r = await gh(`actions/workflows/${WORKFLOW}/runs?per_page=6`);
+    if (!r.ok) { box.innerHTML = `<div class="empty">خطا در دریافت اجراها (${r.status})</div>`; return; }
     const j = await r.json();
     const runs = j.workflow_runs || [];
-    if (!runs.length) { box.innerHTML = `<div class="hint">هنوز اجرایی ثبت نشده است.</div>`; return; }
+    if (!runs.length) { box.innerHTML = `<div class="empty">هنوز اجرایی ثبت نشده است.</div>`; return; }
     box.innerHTML = runs.map(run => {
       const cls = run.status !== "completed" ? "progress" : (run.conclusion === "success" ? "success" : "failure");
+      const label = run.status !== "completed" ? "در حال اجرا" : (run.conclusion === "success" ? "موفق" : "ناموفق");
       const dt = new Date(run.created_at).toLocaleString("fa-IR");
-      return `<div class="run"><div><span class="dot ${cls}"></span><b>${esc(run.display_title || run.name)}</b><small>${esc(dt)}</small></div><span>${esc(run.conclusion || run.status)}</span></div>`;
+      return `<div class="run"><div><span class="dot ${cls}"></span><b>${esc(label)}</b><small>${esc(dt)}</small></div></div>`;
     }).join("");
   } catch (e) {
-    box.innerHTML = `<div class="hint">خطا: ${esc(e.message)}</div>`;
+    box.innerHTML = `<div class="empty">خطا: ${esc(e.message)}</div>`;
   }
 }
 
 $("saveConn").onclick = async () => {
   const { owner, repo, token } = conn();
-  if (!owner || !repo || !token) { setStatus("connStatus", "هر سه فیلد را پر کنید.", false); return; }
+  if (!owner || !repo || !token) return setStatus("connStatus", "همه فیلدها را پر کنید.", false);
   LS.set("owner", owner); LS.set("repo", repo); LS.set("token", token);
-  setStatus("connStatus", "در حال تست اتصال...", null);
+  setStatus("connStatus", "در حال بررسی اتصال...", null);
   try {
     const r = await gh("");
-    if (!r.ok) { setStatus("connStatus", `خطای اتصال (${r.status})`, false); return; }
-    setStatus("connStatus", "✅ اتصال برقرار است.", true);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
     await loadConfig();
     await loadRuns();
+    setStatus("connStatus", "✅ اتصال برقرار است!", true);
   } catch (e) {
-    setStatus("connStatus", "خطا: " + e.message, false);
+    setStatus("connStatus", "خطای اتصال: " + e.message, false);
   }
 };
 
-$("refresh").onclick = async () => { await loadConfig(); await loadRuns(); toast("به‌روز شد"); };
+$("refresh").onclick = loadRuns;
 
 (async function init() {
-  $("owner").value = LS.get("owner") || "Alidoosti3767";
+  $("owner").value = LS.get("owner");
   $("repo").value = LS.get("repo") || "SFX_NEWS";
   $("token").value = LS.get("token");
-  if ($("token").value) {
-    try { await loadConfig(); await loadRuns(); } catch (_) {}
+  if ($("owner").value && $("repo").value && $("token").value) {
+    try { await loadConfig(); await loadRuns(); setStatus("connStatus", "✅ متصل", true); } catch (_) {}
   }
 })();
 </script>
