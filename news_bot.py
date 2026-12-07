@@ -48,14 +48,13 @@ EMOJI = {"High": "🔴", "Medium": "🟠"}
 
 # ------------------------------------------------------------ fetch + parse
 def fetch_html(url):
-    r = requests.get(url, headers=HEADERS, timeout=30)
+    from curl_cffi import requests as cffi_requests
+    r = cffi_requests.get(url, impersonate="chrome124", timeout=30)
     head = r.text[:5000]
     if r.status_code in (403, 429, 503) or "Just a moment" in head or "cf-chl" in head:
         raise RuntimeError(f"Blocked by the site (HTTP {r.status_code}) when fetching {url}")
     r.raise_for_status()
     return r.text
-
-
 _IMPACT_PATTERNS = {
     "High": [r"(?:impact|icon|flag)[a-z0-9_-]*?[-_](?:red|high)(?![a-z0-9])",
              r"impact\W{1,3}(?:red|high)(?![a-z0-9])", r"high impact"],
