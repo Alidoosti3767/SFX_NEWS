@@ -108,6 +108,7 @@ def sample_events(day):
 # Short Persian explanation shown under each event name. Add your own lines freely:
 # key = event title in lowercase (exactly as Forex Factory writes it).
 MEANINGS = {
+    "FOMC Economic Projections": "پیش‌بینی‌های اقتصادی فدرال‌رزرو"
     "core pce price index m/m": "شاخص تورم PCE؛ معیار اصلی تورم فدرال‌رزرو",
     "pce price index y/y": "شاخص قیمت مخارج مصرفی (تورم سالانه)",
     "non-farm employment change": "تغییر اشتغال غیرکشاورزی (NFP)",
