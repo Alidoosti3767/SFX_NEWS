@@ -1,22 +1,30 @@
 name: Actual results
 
+# Forex Factory blocks GitHub's servers, so the actual numbers are read by the SFX Agent on your own
+# computer. The agent uploads them to data/relay/ and starts this workflow with `relay_file`;
+# this workflow only draws the image and posts it to Telegram.
+
 on:
   workflow_dispatch:
     inputs:
+      relay_file:
+        description: "Used by the SFX Agent: path of the results file in data/relay/"
+        type: string
+        default: ""
       probe:
-        description: "Only test reading the data (prints what was found, posts nothing)"
+        description: "Test: only try to read the data (prints what was found, posts nothing)"
         type: boolean
         default: false
       test_latest:
-        description: "Post the latest released event once, even if already posted (test)"
+        description: "Test: post the latest released event once"
         type: boolean
         default: false
       test_day:
-        description: "Day to look at when testing, e.g. 2026-12-03 (empty = today)"
+        description: "Test: day to look at, e.g. 2026-12-03 (empty = today)"
         type: string
         default: ""
       check_now:
-        description: "Check right now and post any newly released results (used by the phone app)"
+        description: "Test: check right now from GitHub's server (only works if the site allows it)"
         type: boolean
         default: false
 
@@ -24,11 +32,11 @@ permissions:
   contents: write
 
 concurrency:
-  group: actuals
+  group: actuals-${{ inputs.relay_file != '' && 'relay' || 'watch' }}
   cancel-in-progress: false
 
 jobs:
-  watch:
+  run:
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:
@@ -42,27 +50,36 @@ jobs:
       - name: Install Python packages
         run: pip install -r requirements.txt
 
-      # ---- test: only read the data
+      - name: Install fonts and text shaping
+        if: ${{ !inputs.probe && (inputs.relay_file != '' || inputs.test_latest || inputs.check_now || vars.GITHUB_WATCH == 'true') }}
+        run: sudo apt-get update && sudo apt-get install -y libraqm0 fonts-dejavu-core
+
+      # ---- main job: draw and post the results the SFX Agent sent
+      - name: Post results from the SFX Agent
+        if: ${{ inputs.relay_file != '' }}
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+          TZ_NAME: Asia/Tehran
+          RELAY_FILE: ${{ inputs.relay_file }}
+        run: python actuals_bot.py --relay-post "$RELAY_FILE"
+
+      # ---- tests (run from GitHub's own server; the site may block these)
       - name: Probe the data (test only)
-        if: ${{ inputs.probe }}
+        if: ${{ inputs.relay_file == '' && inputs.probe }}
         env:
           TEST_DAY: ${{ inputs.test_day }}
         run: python actuals_bot.py --probe
 
-      # ---- one-off check: post the latest released event (test) or all newly released results (check now)
-      - name: Check for released results
+      - name: Check for released results (test)
         id: check
-        if: ${{ !inputs.probe && (inputs.test_latest || inputs.check_now) }}
+        if: ${{ inputs.relay_file == '' && !inputs.probe && (inputs.test_latest || inputs.check_now) }}
         env:
           TEST_LATEST: ${{ inputs.test_latest }}
           TEST_DAY: ${{ inputs.test_day }}
         run: python actuals_bot.py --check
 
-      - name: Install fonts and text shaping
-        if: ${{ !inputs.probe }}
-        run: sudo apt-get update && sudo apt-get install -y libraqm0 fonts-dejavu-core
-
-      - name: Post results (one-off check)
+      - name: Post results (test)
         if: steps.check.outputs.new == 'true'
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
@@ -70,9 +87,9 @@ jobs:
           TZ_NAME: Asia/Tehran
         run: python actuals_bot.py --post
 
-      # ---- normal mode (started by cron-job.org or the app): auto = wait for each release, manual = your own times
-      - name: Watch the release times and post results
-        if: ${{ !inputs.probe && !inputs.test_latest && !inputs.check_now }}
+      # ---- optional: watch from GitHub itself (off by default; needs repository variable GITHUB_WATCH=true)
+      - name: Watch the release times (GitHub server)
+        if: ${{ inputs.relay_file == '' && !inputs.probe && !inputs.test_latest && !inputs.check_now && vars.GITHUB_WATCH == 'true' }}
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
@@ -85,8 +102,9 @@ jobs:
           git config user.name "actuals-bot"
           git config user.email "actuals-bot@users.noreply.github.com"
           git add released.json 2>/dev/null || true
+          git add -A data/relay 2>/dev/null || true
           if ! git diff --cached --quiet; then
-            git commit -m "update released events"
+            git commit -m "update results state"
             git pull --rebase
             git push
           fi
