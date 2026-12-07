@@ -50,7 +50,7 @@ EMOJI = {"High": "🔴", "Medium": "🟠"}
 def fetch_html(url):
     from playwright.sync_api import sync_playwright
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        browser = p.chromium.launch(channel="chrome", headless=True)
         page = browser.new_page()
         page.goto(url, wait_until="domcontentloaded", timeout=45000)
         page.wait_for_timeout(4000)
