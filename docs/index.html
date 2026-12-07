@@ -84,6 +84,7 @@
 
 <section class="card" id="modeCard">
   <h2>۲. حالت بررسی</h2>
+  <p class="hint">این حالت‌ها وقتی کار می‌کنند که SFX Agent روی کامپیوتر باز باشد.</p>
   <div class="modes">
     <div class="mode" id="modeAuto"><b>خودکار</b><span>طبق ساعت انتشار هر خبر در تقویم</span></div>
     <div class="mode" id="modeManual"><b>دستی</b><span>فقط در ساعت‌هایی که من می‌گویم</span></div>
@@ -111,9 +112,11 @@
 <div class="status" id="saveStatus"></div>
 
 <section class="card">
-  <h2>بررسی فوری</h2>
-  <p class="hint">همین الان نتیجه‌ی اخبار قرمز و نارنجی منتشرشده را بخواند و اگر هنوز نفرستاده، در کانال بگذارد.</p>
-  <button id="checkNow">همین الان بررسی کن و بفرست</button>
+  <h2>ارسال قیمت واقعی از کامپیوتر</h2>
+  <p class="hint">کامپیوتر را روشن کنید و فایل <b dir="ltr">START_SFX_AGENT.bat</b> را باز بگذارید. با زدن دکمه، کامپیوتر نتیجه‌ی اخبار قرمز و نارنجی منتشرشده را از فارکس فکتوری می‌خواند و در کانال می‌گذارد. (فارکس فکتوری جلوی سرورهای GitHub را گرفته، برای همین این کار از کامپیوتر خودتان انجام می‌شود.)</p>
+  <button id="sendActual" class="gold">ارسال قیمت واقعی از کامپیوتر</button>
+  <button id="sendForce" class="ghost">ارسال دوباره (حتی اگر قبلاً رفته)</button>
+  <div class="status" id="agentStatus"></div>
 </section>
 
 <section class="card">
@@ -129,7 +132,7 @@
 const $ = id => document.getElementById(id);
 const LS = { get: k => localStorage.getItem("sfx_" + k) || "", set: (k, v) => localStorage.setItem("sfx_" + k, v) };
 const CONFIG_FILE = "schedule.json", WORKFLOW = "actuals.yml";
-let cfg = { mode: "auto", times: [], window_minutes: 10 };
+let cfg = { mode: "auto", times: [], window_minutes: 10, check_now: "" };
 let cfgSha = null;
 
 function toast(msg, ms = 3200) {
@@ -216,7 +219,8 @@ async function loadConfig() {
     const d = JSON.parse(b64dec(j.content));
     cfg = { mode: d.mode === "manual" ? "manual" : "auto",
             times: (d.times || []).map(normTime).filter(Boolean).sort(),
-            window_minutes: [5, 10, 15, 20].includes(+d.window_minutes) ? +d.window_minutes : 10 };
+            window_minutes: [5, 10, 15, 20].includes(+d.window_minutes) ? +d.window_minutes : 10,
+            check_now: d.check_now || "" };
   } catch (e) { /* keep defaults */ }
   render();
 }
@@ -241,27 +245,48 @@ async function saveConfig() {
     }
     if (!r.ok) return setStatus("saveStatus", httpError(r.status), false);
     cfgSha = (await r.json()).content.sha;
-    // make sure a watcher run is active so the new times take effect
-    const d = await gh(`actions/workflows/${WORKFLOW}/dispatches`, { method: "POST", body: JSON.stringify({ ref: "main" }) });
-    setStatus("saveStatus", d.status === 204
-      ? "ذخیره شد ✓ ربات ظرف حدود یک دقیقه تنظیمات جدید را اعمال می‌کند."
-      : "ذخیره شد ✓ (اجرای ربات شروع نشد: " + httpError(d.status) + ")", d.status === 204);
-    setTimeout(loadRuns, 2500);
+    setStatus("saveStatus", "ذخیره شد ✓ SFX Agent روی کامپیوتر ظرف حدود یک دقیقه تنظیمات جدید را می‌خواند.", true);
   } catch (e) { setStatus("saveStatus", "اینترنت یا GitHub در دسترس نیست.", false); }
   finally { $("save").disabled = false; }
 }
 
 /* ---------- actions ---------- */
-async function checkNow() {
-  if (!connReady()) return toast("اول اتصال را تنظیم کنید.");
-  $("checkNow").disabled = true;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function pressButton(force) {
+  if (!connReady()) return setStatus("agentStatus", "اول اتصال را تنظیم کنید.", false);
+  const btns = [$("sendActual"), $("sendForce")]; btns.forEach(b => b.disabled = true);
   try {
-    const r = await gh(`actions/workflows/${WORKFLOW}/dispatches`, { method: "POST",
-      body: JSON.stringify({ ref: "main", inputs: { check_now: "true" } }) });
-    toast(r.status === 204 ? "درخواست ارسال شد. اگر نتیجه‌ی جدیدی باشد تا یک دقیقه دیگر در کانال می‌آید." : httpError(r.status), 4500);
-    if (r.status === 204) setTimeout(loadRuns, 3000);
-  } catch (e) { toast("اینترنت یا GitHub در دسترس نیست."); }
-  finally { $("checkNow").disabled = false; }
+    // read the newest schedule.json (we only change check_now, everything else stays as saved)
+    const g = await gh(`contents/${CONFIG_FILE}?ref=main`);
+    let data = {}, sha = null;
+    if (g.ok) { const j = await g.json(); sha = j.sha; try { data = JSON.parse(b64dec(j.content)); } catch (e) {} }
+    else if (g.status !== 404) return setStatus("agentStatus", httpError(g.status), false);
+    const value = new Date().toISOString() + (force ? "|force" : "");
+    data.check_now = value;
+    const body = { message: "send actual results now (from app)", branch: "main",
+                   content: b64enc(JSON.stringify(data, null, 2) + "\n") };
+    if (sha) body.sha = sha;
+    const r = await gh(`contents/${CONFIG_FILE}`, { method: "PUT", body: JSON.stringify(body) });
+    if (!r.ok) return setStatus("agentStatus", httpError(r.status), false);
+    cfg.check_now = value; cfgSha = (await r.json()).content.sha;
+    setStatus("agentStatus", "درخواست رفت. منتظر پاسخ کامپیوتر...");
+    for (let i = 0; i < 26; i++) {                       // wait up to ~100 s for the agent's answer
+      await sleep(4000);
+      const a = await gh("contents/data/agent_last.json?ref=main");
+      if (!a.ok) continue;
+      let ans; try { ans = JSON.parse(b64dec((await a.json()).content)); } catch (e) { continue; }
+      if (ans.command !== value) continue;
+      if (ans.status === "sent") setStatus("agentStatus", `✓ کامپیوتر ${ans.count} نتیجه را فرستاد. تا یک دقیقه دیگر در کانال می‌آید.`, true);
+      else if (ans.status === "nothing") setStatus("agentStatus", ans.message.includes("yet")
+        ? "هنوز نتیجه‌ای از اخبار قرمز و نارنجی امروز منتشر نشده."
+        : "نتیجه‌ی جدیدی نبود (همه‌ی نتیجه‌های منتشرشده قبلاً رفته‌اند). برای ارسال دوباره، «ارسال دوباره» را بزنید.", true);
+      else setStatus("agentStatus", "خطا در کامپیوتر: " + ans.message, false);
+      setTimeout(loadRuns, 3000);
+      return;
+    }
+    setStatus("agentStatus", "کامپیوتر پاسخ نداد. مطمئن شوید روشن است و پنجره‌ی SFX Agent باز است، بعد دوباره امتحان کنید.", false);
+  } catch (e) { setStatus("agentStatus", "اینترنت یا GitHub در دسترس نیست.", false); }
+  finally { btns.forEach(b => b.disabled = false); }
 }
 async function loadRuns() {
   if (!connReady()) return;
@@ -290,7 +315,8 @@ $("modeAuto").onclick = () => { cfg.mode = "auto"; render(); };
 $("modeManual").onclick = () => { cfg.mode = "manual"; render(); };
 $("addTime").onclick = addTime;
 $("save").onclick = saveConfig;
-$("checkNow").onclick = checkNow;
+$("sendActual").onclick = () => pressButton(false);
+$("sendForce").onclick = () => pressButton(true);
 $("refresh").onclick = loadRuns;
 render();
 if (connReady()) { loadConfig().then(loadRuns).catch(() => {}); }
