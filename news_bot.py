@@ -48,13 +48,17 @@ EMOJI = {"High": "🔴", "Medium": "🟠"}
 
 # ------------------------------------------------------------ fetch + parse
 def fetch_html(url):
-    from curl_cffi import requests as cffi_requests
-    r = cffi_requests.get(url, impersonate="chrome124", timeout=30)
-    head = r.text[:5000]
-    if r.status_code in (403, 429, 503) or "Just a moment" in head or "cf-chl" in head:
-        raise RuntimeError(f"Blocked by the site (HTTP {r.status_code}) when fetching {url}")
-    r.raise_for_status()
-    return r.text
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.goto(url, wait_until="domcontentloaded", timeout=45000)
+        page.wait_for_timeout(4000)
+        html = page.content()
+        browser.close()
+    if "Just a moment" in html[:5000] or "cf-chl" in html[:5000]:
+        raise RuntimeError(f"Blocked by Cloudflare when fetching {url}")
+    return html
 _IMPACT_PATTERNS = {
     "High": [r"(?:impact|icon|flag)[a-z0-9_-]*?[-_](?:red|high)(?![a-z0-9])",
              r"impact\W{1,3}(?:red|high)(?![a-z0-9])", r"high impact"],
