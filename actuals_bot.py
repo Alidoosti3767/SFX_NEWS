@@ -5,6 +5,7 @@ published on Forex Factory (same look as the nightly table).
 
 Modes:
   --watch   (main mode) read today's schedule, sleep until each release, then poll every ~30 s and post
+  --relay-post FILE   render + send the events saved in FILE (data/relay/*.json), sent there by the PC agent
   --probe   show what the site/feed returns (nothing sent, no state)
   --check   find newly released events, write pending_actuals.json, set GITHUB_OUTPUT new=true/false
   --post    render + send pending events, then remember them
@@ -399,7 +400,7 @@ def manual_windows(times, window_min, t, tz):
     return sorted(w for w in wins if w[1] >= t)
 
 
-def run_watch(now_fn=None, sleep_fn=None):
+def run_watch(now_fn=None, sleep_fn=None, baseline=True):
     """Auto mode: sleep until each scheduled release. Manual mode: check only around the user's own times."""
     now_fn = now_fn or (lambda: datetime.now(timezone.utc))
     sleep_fn = sleep_fn or time.sleep
@@ -427,7 +428,7 @@ def run_watch(now_fn=None, sleep_fn=None):
     keys = load_state()
     done = set(keys)
     first_run = not os.path.exists(STATE_PATH)
-    if cfg["mode"] == "auto" or first_run:
+    if baseline and (cfg["mode"] == "auto" or first_run):
         recent = set()
         if sched is not None and cfg["mode"] == "auto":
             t0 = now_fn()
@@ -492,6 +493,8 @@ def run_watch(now_fn=None, sleep_fn=None):
             print("Poll failed:", ex)
             sleep_fn(interval)
             continue
+        keys = load_state()          # something may have been sent meanwhile (e.g. by the "send now" button)
+        done = set(keys)
         new = [e for e in events if e["currency"] == bot.CURRENCY and e["impact"] in WANTED
                and e["actual"] and e["key"] not in done]
         if new:
@@ -508,6 +511,23 @@ def run_watch(now_fn=None, sleep_fn=None):
                 if cur_win in win_posted and win_quiet[cur_win] >= 3:
                     finished_wins.add(cur_win)  # results sent and nothing new for ~90 s: skip the rest of this window
         sleep_fn(interval)
+    return 0
+
+
+def run_relay_post(path):
+    """Send the events a PC agent saved in the repo (data/relay/*.json), then delete the file."""
+    rel = os.path.normpath(path).replace("\\", "/")
+    if not rel.startswith("data/relay/") or ".." in rel:
+        print("Refusing to read a file outside data/relay/:", path)
+        return 1
+    full = os.path.join(HERE, rel)
+    with open(full, encoding="utf-8") as f:
+        events = json.load(f)["events"]
+    for i in range(0, len(events), ROWS_PER_IMAGE):
+        chunk = events[i:i + ROWS_PER_IMAGE]
+        bot.send_photo(render_actuals(chunk), build_caption(chunk))
+        print("Posted:", ", ".join(e["title"] for e in chunk))
+    os.remove(full)
     return 0
 
 
@@ -528,6 +548,8 @@ def run_test():
 
 
 if __name__ == "__main__":
+    if "--relay-post" in sys.argv:
+        sys.exit(run_relay_post(sys.argv[sys.argv.index("--relay-post") + 1]))
     modes = {"--watch": run_watch, "--probe": run_probe, "--check": run_check, "--post": run_post, "--test": run_test}
     for flag, fn in modes.items():
         if flag in sys.argv:
