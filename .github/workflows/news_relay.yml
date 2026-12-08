@@ -1,0 +1,51 @@
+name: Relay Hot News to Telegram
+on:
+  workflow_dispatch:
+    inputs:
+      news_file:
+        description: "Path to pending news json"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: pip install -r requirements.txt deep-translator
+      - name: Translate, render and send to both channels
+        env:
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          NEWS_FILE: ${{ github.event.inputs.news_file }}
+        run: |
+          python3 - << 'EOF'
+          import os, json, shutil, bot, news_bot as nb
+
+          src = os.environ["NEWS_FILE"]
+          shutil.copy(src, nb.PENDING_PATH)
+          with open(nb.PENDING_PATH, encoding="utf-8") as f:
+              pending = json.load(f)
+
+          channels = ["@signal_sfx", "@Hossein_sfx2"]
+          for it in pending:
+              trans = nb.translate(it["title"])
+              png = nb.render_news(it, trans)
+              cap = nb.build_caption(it, trans)
+              for ch in channels:
+                  bot.CHAT_ID = ch
+                  bot.send_photo(png, cap)
+                  print("Sent to", ch, ":", it["title"])
+          EOF
+      - name: Cleanup relay file
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm -f "${{ github.event.inputs.news_file }}"
+          git commit -m "cleanup news relay"
+          git push
