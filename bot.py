@@ -9,7 +9,7 @@ Usage:
 
 Config via environment variables (or edit the defaults below):
   BOT_TOKEN   Telegram bot token from @BotFather
-  CHAT_ID     e.g. @my_channel   (bot must be an admin of the channel)
+  CHAT_ID     e.g. @signal_sfx   (bot must be an admin of the channel)
   TZ_NAME     timezone shown on the image, default Asia/Tehran
   DAY_OFFSET  0 = today's news, 1 = tomorrow's news (default 1, since it posts at night)
 """
@@ -23,8 +23,8 @@ from zoneinfo import ZoneInfo
 import requests
 from PIL import Image, ImageDraw, ImageEnhance, ImageFont
 
-BOT_TOKEN = os.getenv("BOT_TOKEN", "PUT_YOUR_BOT_TOKEN_HERE")
-CHAT_ID = os.getenv("CHAT_ID", "@your_channel")
+BOT_TOKEN = os.getenv("BOT_TOKEN", "8999597230:AAGA3kpPitse-28kuWWTwlPW-9yLL0zkQ2Q")
+CHAT_ID = os.getenv("CHAT_ID", "@signal_sfx")
 TZ_NAME = os.getenv("TZ_NAME", "Asia/Tehran")
 DAY_OFFSET = int(os.getenv("DAY_OFFSET", "1"))
 CURRENCY = "USD"
@@ -108,8 +108,8 @@ def sample_events(day):
 # Short Persian explanation shown under each event name. Add your own lines freely:
 # key = event title in lowercase (exactly as Forex Factory writes it).
 MEANINGS = {
-    "fomc economic projections": "پیش‌بینی‌های اقتصادی فدرال‌رزرو",
-    "core pce price index m/m": "شاخص تورم PCE؛ معیار اصلی تورم فدرال‌رزرو",
+    "FOMC Economic Projections": "پیش‌بینی‌های اقتصادی فدرال‌رزرو",
+   "core pce price index m/m": "شاخص تورم PCE؛ معیار اصلی تورم فدرال‌رزرو",
     "pce price index y/y": "شاخص قیمت مخارج مصرفی (تورم سالانه)",
     "non-farm employment change": "تغییر اشتغال غیرکشاورزی (NFP)",
     "adp non-farm employment change": "تغییر اشتغال بخش خصوصی (ADP)",
