@@ -1,1 +1,1 @@
-{"command": "1796724108437|news", "status": "error", "count": 0, "message": "HTTPSConnectionPool(host='api.github.com', port=443): Max retries exceeded with url: /repos/Alidoosti3767/SFX_NEWS/contents/data/news_relay/20261208-100413-262003.json (Caused by SSLError(SSLEOFError(", "time": "2026-12-08T10:04:48.479150+00:00"}
+{"command": "1796724624161|news", "status": "sent", "count": 2, "message": "2 خبر فوری جدید برای ترجمه و انتشار در هر ۲ کانال ارسال شد!", "time": "2026-12-08T10:11:16.527758+00:00"}
