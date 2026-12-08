@@ -1,1 +1,1 @@
-{"command": "1796718067871|news", "status": "error", "count": 0, "message": "HTTPSConnectionPool(host='api.telegram.org', port=443): Max retries exceeded with url: /bot8999597230:AAGA3kpPitse-28kuWWTwlPW-9yLL0zkQ2Q/sendPhoto (Caused by NewConnectionError(\"HTTPSConnection(host=", "time": "2026-12-08T08:21:44.672672+00:00"}
+{"command": "1796718668103|news", "status": "sent", "count": 2, "message": "2 خبر فوری جدید برای ترجمه و انتشار در هر ۲ کانال ارسال شد!", "time": "2026-12-08T08:31:37.870731+00:00"}
