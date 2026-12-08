@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Forex Factory news watcher: new red/orange stories (official news body only, strictly no comments or site modals) ->
-Persian translation + Market impact analysis -> image in the SFX theme -> Telegram channel.
+Forex Factory news watcher: new red/orange stories (follows full story link + extracts trader-relevant summary,
+strictly no comments or site modals) -> Persian translation + Market impact analysis -> SFX theme image -> Telegram.
 """
 import io
 import json
@@ -46,6 +46,20 @@ BANNED_PHRASES = [
     "sign up",
     "create account",
     "all rights reserved",
+    "subscribe",
+    "newsletter",
+    "javascript",
+]
+
+TRADER_KEYWORDS = [
+    "rate", "rates", "percent", "%", "bps", "basis points", "inflation", "cpi", "pce",
+    "gdp", "growth", "employment", "unemployment", "jobs", "payroll", "nfp", "wage",
+    "fed", "fomc", "ecb", "boe", "boj", "rba", "boc", "snb", "rbnz", "central bank",
+    "governor", "powell", "lagarde", "bailey", "ueda", "bullock", "macklem",
+    "hike", "cut", "hold", "unchanged", "tighten", "ease", "hawkish", "dovish",
+    "policy", "monetary", "fiscal", "treasury", "yield", "bond", "dollar", "usd",
+    "euro", "eur", "pound", "gbp", "yen", "jpy", "gold", "oil", "tariff", "sanction",
+    "conflict", "war", "recession", "outlook", "forecast", "target", "decision",
 ]
 
 
@@ -56,6 +70,41 @@ def is_clean_news_text(txt):
     if any(b in low for b in BANNED_PHRASES):
         return False
     return True
+
+
+def summarize_for_traders(full_text, fallback=""):
+    """Extract the most trader-relevant, actionable summary sentences from the full article."""
+    if not full_text:
+        return fallback
+    cleaned = re.sub(r"\s+", " ", full_text).strip()
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", cleaned) if is_clean_news_text(s)]
+    if not sentences:
+        return fallback or cleaned[:380]
+
+    scored = []
+    for idx, s in enumerate(sentences):
+        low = s.lower()
+        score = 0
+        if idx < 3:
+            score += 3 - idx
+        if re.search(r"\d+(?:\.\d+)?\s*(?:%|per\s*cent|bps|billion|million|trillion)", low):
+            score += 4
+        for kw in TRADER_KEYWORDS:
+            if kw in low:
+                score += 1
+        if 45 <= len(s) <= 240:
+            score += 2
+        scored.append((score, idx, s))
+
+    top = sorted(scored, key=lambda x: (-x[0], x[1]))[:3]
+    top_ordered = [x[2] for x in sorted(top, key=lambda x: x[1])]
+    summary = " ".join(top_ordered).strip()
+
+    if len(summary) > 390:
+        cut = summary[:390]
+        last_dot = cut.rfind(".")
+        summary = cut[:last_dot + 1] if last_dot > 160 else cut.rstrip() + "..."
+    return summary if is_clean_news_text(summary) else (fallback or summary)
 
 
 # ------------------------------------------------------------ fetch + parse
@@ -99,64 +148,84 @@ def classify(html):
     return None
 
 
+def _clean_soup_extract(soup):
+    meta_desc = ""
+    for m_sel in ["meta[property='og:description']", "meta[name='description']"]:
+        m = soup.select_one(m_sel)
+        if m and m.get("content"):
+            cand = re.sub(r"\s+", " ", m["content"]).strip()
+            if is_clean_news_text(cand):
+                meta_desc = cand
+                break
+
+    for bad in soup.select(
+        "[class*='comment'], [id*='comment'], [class*='reply'], [class*='forum'], "
+        "[class*='modal'], [id*='modal'], [class*='report'], [id*='report'], "
+        "[class*='dialog'], [role='dialog'], [aria-hidden='true'], [hidden], "
+        "form, nav, footer, header, aside, script, style"
+    ):
+        bad.decompose()
+
+    candidates = []
+    for sel in [
+        ".news__copy",
+        ".news-story__copy",
+        ".news-story__body",
+        ".story-copy",
+        ".article-body",
+        "[class*='news__copy']",
+        "[class*='story__copy']",
+        "[class*='news-body']",
+        "article",
+    ]:
+        for el in soup.select(sel):
+            txt = re.sub(r"\s+", " ", el.get_text(" ", strip=True)).strip()
+            if is_clean_news_text(txt):
+                candidates.append(txt)
+
+    if candidates:
+        return max(candidates, key=len)
+    if meta_desc:
+        return meta_desc
+
+    paras = []
+    for p in soup.find_all("p"):
+        t = re.sub(r"\s+", " ", p.get_text(" ", strip=True)).strip()
+        if is_clean_news_text(t) and len(t) >= 50:
+            paras.append(t)
+    return " ".join(paras[:6])
+
+
 def extract_full_body(story_url, fallback_text=""):
-    """Open the exact story URL and extract ONLY the official news body (no comments, no hidden report modals)."""
+    """Open the Forex Factory story page, follow (full story) if present, and build a trader summary."""
     try:
         from bs4 import BeautifulSoup
         html = fetch_html(story_url, wait_sec=8)
         soup = BeautifulSoup(html, "html.parser")
 
-        meta_desc = ""
-        for m_sel in ["meta[property='og:description']", "meta[name='description']"]:
-            m = soup.select_one(m_sel)
-            if m and m.get("content"):
-                cand = re.sub(r"\s+", " ", m["content"]).strip()
-                if is_clean_news_text(cand):
-                    meta_desc = cand
-                    break
+        full_link = None
+        for a in soup.find_all("a", href=True):
+            atxt = a.get_text(" ", strip=True).lower()
+            href = a["href"].strip()
+            if "full story" in atxt and href.startswith("http") and "forexfactory.com" not in href.lower():
+                full_link = href
+                break
 
-        for bad in soup.select(
-            "[class*='comment'], [id*='comment'], [class*='reply'], [class*='forum'], "
-            "[class*='modal'], [id*='modal'], [class*='report'], [id*='report'], "
-            "[class*='dialog'], [role='dialog'], [aria-hidden='true'], [hidden], "
-            "form, nav, footer, header, aside, script, style"
-        ):
-            bad.decompose()
+        raw_article = _clean_soup_extract(soup)
 
-        candidates = []
-        for sel in [
-            ".news__copy",
-            ".news-story__copy",
-            ".news-story__body",
-            ".story-copy",
-            ".article-body",
-            "[class*='news__copy']",
-            "[class*='story__copy']",
-            "[class*='news-body']",
-        ]:
-            for el in soup.select(sel):
-                txt = re.sub(r"\s+", " ", el.get_text(" ", strip=True)).strip()
-                if is_clean_news_text(txt):
-                    candidates.append(txt)
+        if full_link:
+            try:
+                print(f"[news_bot] Following full story link: {full_link}", flush=True)
+                ext_html = fetch_html(full_link, wait_sec=8)
+                ext_soup = BeautifulSoup(ext_html, "html.parser")
+                ext_text = _clean_soup_extract(ext_soup)
+                if len(ext_text) > len(raw_article) and is_clean_news_text(ext_text):
+                    raw_article = ext_text
+            except Exception as ext_ex:
+                print(f"[news_bot] External full story fetch skipped ({ext_ex})")
 
-        if candidates:
-            body = max(candidates, key=len)
-        elif meta_desc:
-            body = meta_desc
-        else:
-            paras = []
-            for p in soup.find_all("p"):
-                t = re.sub(r"\s+", " ", p.get_text(" ", strip=True)).strip()
-                if is_clean_news_text(t) and len(t) >= 50:
-                    paras.append(t)
-            body = " ".join(paras[:3]) if paras else fallback_text
-
-        body = re.sub(r"\s+", " ", body).strip()
-        if len(body) > 420:
-            cut = body[:420]
-            last_dot = cut.rfind(".")
-            body = cut[:last_dot + 1] if last_dot > 180 else cut.rstrip() + "..."
-        return body if is_clean_news_text(body) else fallback_text
+        summary = summarize_for_traders(raw_article, fallback=fallback_text)
+        return summary if is_clean_news_text(summary) else fallback_text
     except Exception as ex:
         print(f"[news_bot] Could not fetch full story body ({ex}), using snippet.")
         return fallback_text
@@ -270,7 +339,7 @@ def translate(text):
                 json={"model": os.getenv("ANTHROPIC_MODEL", "claude-3-5-haiku-latest"),
                       "max_tokens": 500,
                       "messages": [{"role": "user", "content":
-                                    "Translate this forex/financial news text into natural, accurate "
+                                    "Translate this forex/financial news summary into natural, accurate "
                                     "Persian (Farsi) as used by Iranian traders. Keep currency pairs, tickers, "
                                     "names and numbers exactly. Output only the translation.\n\n" + text}]},
                 timeout=60)
