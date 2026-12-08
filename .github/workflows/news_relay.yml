@@ -21,11 +21,28 @@ jobs:
         run: pip install -r requirements.txt deep-translator
       - name: Translate, render and send to both channels
         env:
-          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           NEWS_FILE: ${{ github.event.inputs.news_file }}
         run: |
           python3 - << 'EOF'
-          import os, json, shutil, bot, news_bot as nb
+          import os, json, shutil, requests, bot, news_bot as nb
+
+          def smart_translate(text):
+              res = nb.translate(text)
+              if res:
+                  return res
+              try:
+                  r = requests.get(
+                      "https://translated.net",
+                      params={"q": text[:450], "langpair": "en|fa"},
+                      timeout=15
+                  ).json()
+                  t = r.get("responseData", {}).get("translatedText", "").strip()
+                  if t and "MYMEMORY WARNING" not in t.upper():
+                      return t
+              except Exception as e:
+                  print("Fallback translate failed:", e)
+              return ""
 
           src = os.environ["NEWS_FILE"]
           shutil.copy(src, nb.PENDING_PATH)
@@ -34,7 +51,7 @@ jobs:
 
           channels = ["@signal_sfx", "@Hossein_sfx2"]
           for it in pending:
-              trans = nb.translate(it["title"])
+              trans = smart_translate(it["title"])
               png = nb.render_news(it, trans)
               cap = nb.build_caption(it, trans)
               for ch in channels:
@@ -45,7 +62,7 @@ jobs:
       - name: Cleanup relay file
         run: |
           git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.email "41898282+github-actions[bot]@https://github.com"
           git rm -f "${{ github.event.inputs.news_file }}"
           git commit -m "cleanup news relay"
           git push
