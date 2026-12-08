@@ -1,1 +1,1 @@
-{"command": "1796686779097", "status": "nothing", "count": 0, "message": "هنوز خبر قرمز یا نارنجی امروز منتشر نشده است", "time": "2026-12-07T23:40:02.351415+00:00"}
+{"command": "1796717212037|news", "status": "error", "count": 0, "message": "HTTPSConnectionPool(host='api.telegram.org', port=443): Max retries exceeded with url: /botPUT_YOUR_BOT_TOKEN_HERE/sendPhoto (Caused by NewConnectionError(\"HTTPSConnection(host='api.telegram.org', por", "time": "2026-12-08T08:07:31.345772+00:00"}
