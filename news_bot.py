@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Forex Factory news watcher: new red/orange stories (full news body, strictly no user comments) ->
+Forex Factory news watcher: new red/orange stories (official news body only, strictly no comments or site modals) ->
 Persian translation + Market impact analysis -> image in the SFX theme -> Telegram channel.
 """
 import io
@@ -32,6 +32,30 @@ HEADERS = {
 }
 FA_LABEL = {"High": "اهمیت بالا", "Medium": "اهمیت متوسط"}
 EMOJI = {"High": "🔴", "Medium": "🟠"}
+
+BANNED_PHRASES = [
+    "site moderators",
+    "report will be sent",
+    "healthy trading environment",
+    "appropriate action will be taken",
+    "rely heavily on traders like you",
+    "cookie",
+    "privacy policy",
+    "terms of service",
+    "log in",
+    "sign up",
+    "create account",
+    "all rights reserved",
+]
+
+
+def is_clean_news_text(txt):
+    if not txt or len(txt.strip()) < 35:
+        return False
+    low = txt.lower()
+    if any(b in low for b in BANNED_PHRASES):
+        return False
+    return True
 
 
 # ------------------------------------------------------------ fetch + parse
@@ -76,37 +100,54 @@ def classify(html):
 
 
 def extract_full_body(story_url, fallback_text=""):
-    """Open the exact story URL and extract ONLY the official news article paragraphs (zero user comments)."""
+    """Open the exact story URL and extract ONLY the official news body (no comments, no hidden report modals)."""
     try:
         from bs4 import BeautifulSoup
         html = fetch_html(story_url, wait_sec=8)
         soup = BeautifulSoup(html, "html.parser")
 
-        for bad in soup.select("[class*='comment'], [id*='comment'], [class*='reply'], [class*='forum'], nav, footer, header, script, style"):
+        meta_desc = ""
+        for m_sel in ["meta[property='og:description']", "meta[name='description']"]:
+            m = soup.select_one(m_sel)
+            if m and m.get("content"):
+                cand = re.sub(r"\s+", " ", m["content"]).strip()
+                if is_clean_news_text(cand):
+                    meta_desc = cand
+                    break
+
+        for bad in soup.select(
+            "[class*='comment'], [id*='comment'], [class*='reply'], [class*='forum'], "
+            "[class*='modal'], [id*='modal'], [class*='report'], [id*='report'], "
+            "[class*='dialog'], [role='dialog'], [aria-hidden='true'], [hidden], "
+            "form, nav, footer, header, aside, script, style"
+        ):
             bad.decompose()
 
         candidates = []
         for sel in [
+            ".news__copy",
             ".news-story__copy",
             ".news-story__body",
             ".story-copy",
             ".article-body",
             "[class*='news__copy']",
             "[class*='story__copy']",
-            "article",
+            "[class*='news-body']",
         ]:
             for el in soup.select(sel):
-                txt = el.get_text(" ", strip=True)
-                if len(txt) > 60:
+                txt = re.sub(r"\s+", " ", el.get_text(" ", strip=True)).strip()
+                if is_clean_news_text(txt):
                     candidates.append(txt)
 
         if candidates:
             body = max(candidates, key=len)
+        elif meta_desc:
+            body = meta_desc
         else:
             paras = []
             for p in soup.find_all("p"):
-                t = p.get_text(" ", strip=True)
-                if len(t) >= 45 and not any(x in t.lower() for x in ["cookie", "privacy", "copyright", "log in", "sign up"]):
+                t = re.sub(r"\s+", " ", p.get_text(" ", strip=True)).strip()
+                if is_clean_news_text(t) and len(t) >= 50:
                     paras.append(t)
             body = " ".join(paras[:3]) if paras else fallback_text
 
@@ -115,7 +156,7 @@ def extract_full_body(story_url, fallback_text=""):
             cut = body[:420]
             last_dot = cut.rfind(".")
             body = cut[:last_dot + 1] if last_dot > 180 else cut.rstrip() + "..."
-        return body if len(body) >= 35 else fallback_text
+        return body if is_clean_news_text(body) else fallback_text
     except Exception as ex:
         print(f"[news_bot] Could not fetch full story body ({ex}), using snippet.")
         return fallback_text
@@ -129,13 +170,13 @@ def parse_news(html, base="https://www.forexfactory.com/"):
         href_clean = urldefrag(a["href"])[0]
         if "/comment" in href_clean or "comment" in href_clean.lower():
             continue
-        if a.find_parent(attrs={"class": re.compile(r"comment|reply|forum", re.I)}):
+        if a.find_parent(attrs={"class": re.compile(r"comment|reply|forum|modal|report", re.I)}):
             continue
         m = STORY_RE.search(href_clean)
         if not m:
             continue
         text = a.get_text(" ", strip=True)
-        if len(text) < 12 or re.match(r"^\d+\s*comment", text, re.I):
+        if len(text) < 12 or re.match(r"^\d+\s*comment", text, re.I) or not is_clean_news_text(text + " " * 25):
             continue
         sid = m.group(1)
         if sid not in best or len(text) > len(best[sid][1]):
@@ -158,7 +199,7 @@ def parse_news(html, base="https://www.forexfactory.com/"):
             box = box.parent
 
         box_clone = BeautifulSoup(str(box), "html.parser")
-        for c in box_clone.select("[class*='comment'], [class*='reply']"):
+        for c in box_clone.select("[class*='comment'], [class*='reply'], [class*='modal'], [class*='report']"):
             c.decompose()
 
         raw_txt = box_clone.get_text(" ", strip=True)
@@ -167,7 +208,7 @@ def parse_news(html, base="https://www.forexfactory.com/"):
         snippet = ""
         for p in box_clone.find_all(["p", "div", "span"]):
             pt = p.get_text(" ", strip=True)
-            if len(pt) > 55 and title not in pt and "From " not in pt[:15] and "comment" not in pt.lower():
+            if len(pt) > 55 and title not in pt and "From " not in pt[:15] and "comment" not in pt.lower() and is_clean_news_text(pt):
                 snippet = pt
                 break
 
