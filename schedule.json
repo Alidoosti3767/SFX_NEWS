@@ -1,9 +1,9 @@
 {
-  "mode": "auto",
+  "mode": "manual",
   "times": [],
   "window_minutes": 10,
-  "check_now": "1796720645272|news",
+  "check_now": "1796720764914|news",
   "today_target": null,
-  "today_check_time": "03:30",
-  "today_check_date": "2026-12-08"
+  "today_check_time": "",
+  "today_check_date": ""
 }
