@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Forex Factory news watcher: new red/orange stories -> Full news body extraction ->
+Forex Factory news watcher: new red/orange stories (full news body, strictly no user comments) ->
 Persian translation + Market impact analysis -> image in the SFX theme -> Telegram channel.
 """
 import io
@@ -20,10 +20,10 @@ import bot  # reuses fonts, background path, impact colors and the Telegram send
 HERE = bot.HERE
 SEEN_PATH = os.path.join(HERE, "seen.json")
 PENDING_PATH = os.path.join(HERE, "pending.json")
-PAGES = ["https://www.forexfactory.com/news"]
+PAGES = ["https://www.forexfactory.com/", "https://www.forexfactory.com/news"]
 MAX_PER_RUN = int(os.getenv("MAX_PER_RUN", "5"))
 WANTED = ("High", "Medium")
-STORY_RE = re.compile(r"/news/(\d+)")
+STORY_RE = re.compile(r"/news/(\d+)(?:-[^/#?]+)?/?$")
 HEADERS = {
     "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                    "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"),
@@ -35,7 +35,7 @@ EMOJI = {"High": "🔴", "Medium": "🟠"}
 
 
 # ------------------------------------------------------------ fetch + parse
-def fetch_html(url):
+def fetch_html(url, wait_sec=10):
     print(f"[news_bot] Opening URL: {url}", flush=True)
     from playwright.sync_api import sync_playwright
     with sync_playwright() as p:
@@ -46,7 +46,7 @@ def fetch_html(url):
         )
         page = browser.new_page()
         page.goto(url, wait_until="domcontentloaded", timeout=45000)
-        for _ in range(15):
+        for _ in range(wait_sec):
             page.wait_for_timeout(1000)
             html = page.content()
             if "Just a moment" not in html[:5000] and "cf-chl" not in html[:5000]:
@@ -55,44 +55,6 @@ def fetch_html(url):
     if "Just a moment" in html[:5000] or "cf-chl" in html[:5000]:
         raise RuntimeError(f"Blocked by Cloudflare when fetching {url}")
     return html
-
-
-def extract_full_body(story_url, fallback_text=""):
-    """Open the individual news article page and extract the actual news body text."""
-    try:
-        html = fetch_html(story_url)
-        from bs4 import BeautifulSoup
-        soup = BeautifulSoup(html, "html.parser")
-
-        for sel in [
-            ".news__copy",
-            ".story__copy",
-            "[class*='news__body']",
-            "[class*='story__body']",
-            "[class*='article__body']",
-            ".flexBox__content",
-        ]:
-            el = soup.select_one(sel)
-            if el:
-                txt = el.get_text(" ", strip=True)
-                txt = re.sub(r"\s+", " ", txt).strip()
-                if len(txt) >= 35:
-                    return txt[:650]
-
-        paragraphs = []
-        for p in soup.find_all("p"):
-            t = re.sub(r"\s+", " ", p.get_text(" ", strip=True)).strip()
-            if len(t) >= 40 and not any(
-                bad in t.lower()
-                for bad in ["cookie", "forex factory", "terms of service", "privacy policy", "subscribe"]
-            ):
-                paragraphs.append(t)
-        if paragraphs:
-            joined = " ".join(paragraphs[:3])
-            return joined[:650]
-    except Exception as e:
-        print(f"[news_bot] Full body fetch fallback ({e})", flush=True)
-    return fallback_text
 
 
 _IMPACT_PATTERNS = {
@@ -113,60 +75,110 @@ def classify(html):
     return None
 
 
+def extract_full_body(story_url, fallback_text=""):
+    """Open the exact story URL and extract ONLY the official news article paragraphs (zero user comments)."""
+    try:
+        from bs4 import BeautifulSoup
+        html = fetch_html(story_url, wait_sec=8)
+        soup = BeautifulSoup(html, "html.parser")
+
+        for bad in soup.select("[class*='comment'], [id*='comment'], [class*='reply'], [class*='forum'], nav, footer, header, script, style"):
+            bad.decompose()
+
+        candidates = []
+        for sel in [
+            ".news-story__copy",
+            ".news-story__body",
+            ".story-copy",
+            ".article-body",
+            "[class*='news__copy']",
+            "[class*='story__copy']",
+            "article",
+        ]:
+            for el in soup.select(sel):
+                txt = el.get_text(" ", strip=True)
+                if len(txt) > 60:
+                    candidates.append(txt)
+
+        if candidates:
+            body = max(candidates, key=len)
+        else:
+            paras = []
+            for p in soup.find_all("p"):
+                t = p.get_text(" ", strip=True)
+                if len(t) >= 45 and not any(x in t.lower() for x in ["cookie", "privacy", "copyright", "log in", "sign up"]):
+                    paras.append(t)
+            body = " ".join(paras[:3]) if paras else fallback_text
+
+        body = re.sub(r"\s+", " ", body).strip()
+        if len(body) > 420:
+            cut = body[:420]
+            last_dot = cut.rfind(".")
+            body = cut[:last_dot + 1] if last_dot > 180 else cut.rstrip() + "..."
+        return body if len(body) >= 35 else fallback_text
+    except Exception as ex:
+        print(f"[news_bot] Could not fetch full story body ({ex}), using snippet.")
+        return fallback_text
+
+
 def parse_news(html, base="https://www.forexfactory.com/"):
     from bs4 import BeautifulSoup
     soup = BeautifulSoup(html, "html.parser")
     best = {}
     for a in soup.find_all("a", href=True):
-        href = a["href"]
-        if "/comment" in href.lower() or "#comment" in href.lower():
+        href_clean = urldefrag(a["href"])[0]
+        if "/comment" in href_clean or "comment" in href_clean.lower():
             continue
-        m = STORY_RE.search(href)
+        if a.find_parent(attrs={"class": re.compile(r"comment|reply|forum", re.I)}):
+            continue
+        m = STORY_RE.search(href_clean)
         if not m:
             continue
-        text = re.sub(r"\s+", " ", a.get_text(" ", strip=True)).strip()
-        if not text or re.match(r"^\d+\s+comments?$", text, re.I):
+        text = a.get_text(" ", strip=True)
+        if len(text) < 12 or re.match(r"^\d+\s*comment", text, re.I):
             continue
         sid = m.group(1)
         if sid not in best or len(text) > len(best[sid][1]):
-            best[sid] = (a, text)
+            best[sid] = (a, text, href_clean)
 
     items = []
-    for sid, (a, title) in best.items():
-        if len(title) < 12:
-            continue
+    for sid, (a, title, href_clean) in best.items():
         box = a
         while box.parent is not None and box.parent.name not in ("body", "html", "[document]"):
-            ids = {STORY_RE.search(x["href"]).group(1)
-                   for x in box.parent.find_all("a", href=True)
-                   if STORY_RE.search(x["href"]) and "/comment" not in x["href"].lower()}
+            ids = set()
+            for x in box.parent.find_all("a", href=True):
+                xh = urldefrag(x["href"])[0]
+                if "/comment" in xh:
+                    continue
+                xm = STORY_RE.search(xh)
+                if xm:
+                    ids.add(xm.group(1))
             if len(ids) > 1:
                 break
             box = box.parent
 
-        box_text = re.sub(r"\s+", " ", box.get_text(" ", strip=True)).strip()
-        src = re.search(r"From\s+([^\s|]+)", box_text)
+        box_clone = BeautifulSoup(str(box), "html.parser")
+        for c in box_clone.select("[class*='comment'], [class*='reply']"):
+            c.decompose()
+
+        raw_txt = box_clone.get_text(" ", strip=True)
+        src = re.search(r"From\s+([^\s|]+)", raw_txt)
 
         snippet = ""
-        for p in box.find_all(["p", "div", "span"]):
-            st = re.sub(r"\s+", " ", p.get_text(" ", strip=True)).strip()
-            if len(st) > len(title) + 25 and title in st:
-                rem = st.replace(title, "", 1).strip(" |-•:")
-                rem = re.sub(r"^From\s+\S+\s*\|?\s*\d+\s*(?:min|hr|day)s?\s*ago\s*(?:\|\s*\d+\s*comments?)?", "", rem, flags=re.I).strip()
-                if len(rem) >= 30:
-                    snippet = rem[:650]
-                    break
+        for p in box_clone.find_all(["p", "div", "span"]):
+            pt = p.get_text(" ", strip=True)
+            if len(pt) > 55 and title not in pt and "From " not in pt[:15] and "comment" not in pt.lower():
+                snippet = pt
+                break
 
-        story_url = urldefrag(urljoin(base, a["href"]))[0]
         items.append({
             "id": sid,
-            "title": title,
-            "snippet": snippet,
-            "body": snippet or title,
-            "url": story_url,
+            "headline": title,
+            "title": snippet if len(snippet) >= 40 else title,
+            "url": urljoin(base, href_clean),
             "source": src.group(1) if src else "",
-            "impact": classify(str(box)),
-            "_box": str(box)[:1200],
+            "impact": classify(str(box_clone)),
+            "_box": str(box_clone)[:1200],
         })
     return items
 
@@ -204,33 +216,7 @@ def set_output(key, value):
 
 
 # ------------------------------------------------------------ translate & market impact
-def _translate_chunk(chunk):
-    chunk = chunk.strip()
-    if not chunk:
-        return ""
-    try:
-        from deep_translator import GoogleTranslator
-        res = GoogleTranslator(source="en", target="fa").translate(chunk)
-        if res and res.strip():
-            return res.strip()
-    except Exception as e:
-        print("Google Translate chunk failed:", e)
-    try:
-        r = requests.get(
-            "https://api.mymemory.translated.net/get",
-            params={"q": chunk[:450], "langpair": "en|fa"},
-            timeout=20,
-        ).json()
-        t = r.get("responseData", {}).get("translatedText", "").strip()
-        if t and "MYMEMORY WARNING" not in t.upper():
-            return t
-    except Exception as e:
-        print("MyMemory Translate chunk failed:", e)
-    return ""
-
-
 def translate(text):
-    text = re.sub(r"\s+", " ", text or "").strip()
     if not text:
         return ""
     key = os.getenv("ANTHROPIC_API_KEY")
@@ -241,7 +227,7 @@ def translate(text):
                 headers={"x-api-key": key, "anthropic-version": "2023-06-01",
                          "content-type": "application/json"},
                 json={"model": os.getenv("ANTHROPIC_MODEL", "claude-3-5-haiku-latest"),
-                      "max_tokens": 600,
+                      "max_tokens": 500,
                       "messages": [{"role": "user", "content":
                                     "Translate this forex/financial news text into natural, accurate "
                                     "Persian (Farsi) as used by Iranian traders. Keep currency pairs, tickers, "
@@ -250,22 +236,26 @@ def translate(text):
             r.raise_for_status()
             return r.json()["content"][0]["text"].strip().strip('"')
         except Exception as e:
-            print("Claude translation failed, using fallback translators:", e)
-
-    if len(text) <= 420:
-        return _translate_chunk(text)
-    sentences = re.split(r"(?<=[.!?])\s+", text)
-    out, cur = [], ""
-    for s in sentences:
-        if len(cur) + len(s) + 1 <= 420:
-            cur = (cur + " " + s).strip()
-        else:
-            if cur:
-                out.append(_translate_chunk(cur))
-            cur = s[:420]
-    if cur:
-        out.append(_translate_chunk(cur))
-    return " ".join(x for x in out if x).strip()
+            print("Claude translation failed:", e)
+    try:
+        from deep_translator import GoogleTranslator
+        res = GoogleTranslator(source="en", target="fa").translate(text[:900]).strip()
+        if res:
+            return res
+    except Exception as e:
+        print("Google translation failed:", e)
+    try:
+        r = requests.get(
+            "https://api.mymemory.translated.net/get",
+            params={"q": text[:480], "langpair": "en|fa"},
+            timeout=15
+        ).json()
+        t = r.get("responseData", {}).get("translatedText", "").strip()
+        if t and "MYMEMORY WARNING" not in t.upper():
+            return t
+    except Exception as e:
+        print("MyMemory translation failed:", e)
+    return ""
 
 
 def analyze_market_impact(text, impact):
@@ -285,7 +275,7 @@ def analyze_market_impact(text, impact):
             assets.append("انس جهانی طلا (XAUUSD)")
     if any(k in t for k in ["oil", "opec", "crude", "brent", "wti", "energy", "gas", "fuel"]):
         assets.append("نفت جهانی (WTI / Brent) و دلار کانادا (CAD)")
-    if any(k in t for k in ["rba", "australia", "aussie", "aud", "bullock"]):
+    if any(k in t for k in ["rba", "australia", "aussie", "aud", "bullock", "cash rate"]):
         assets.append("دلار استرالیا (AUD)")
     if any(k in t for k in ["boc", "canada", "canadian", "cad", "macklem"]):
         assets.append("دلار کانادا (CAD)")
@@ -298,14 +288,14 @@ def analyze_market_impact(text, impact):
 
     asset_str = "، ".join(dict.fromkeys(assets)) if assets else "جفت‌ارزهای اصلی بازار فارکس و طلا"
 
-    if any(k in t for k in ["rate hike", "hawkish", "higher for longer", "inflation remains elevated", "inflation rises", "hotter", "surge", "beat", "stronger", "tighten", "restrictive"]):
+    if any(k in t for k in ["rate hike", "hawkish", "higher for longer", "inflation rises", "inflation remains elevated", "hotter", "surge", "beat", "stronger", "tighten"]):
         effect = "تقویت احتمالی ارز مربوطه (نگاه انقباضی/هاوکیش) و فشار نزولی مقطعی بر طلا و دارایی‌های پرریسک."
-    elif any(k in t for k in ["rate cut", "dovish", "cooling", "slowdown", "weaker", "miss", "drop", "fall", "recession", "stimulus", "ease", "unchanged"]):
-        effect = "تضعیف احتمالی یا نوسان دوطرفه ارز مربوطه (نگاه محتاطانه/انبساطی) و حمایت از انس طلا و دارایی‌های پرریسک."
+    elif any(k in t for k in ["rate cut", "dovish", "cooling", "slowdown", "weaker", "miss", "drop", "fall", "recession", "stimulus", "ease", "unchanged", "hold"]):
+        effect = "حفظ سیاست فعلی یا تمایل به تثبیت نرخ بهره؛ نوسان دوطرفه در ارز مربوطه و حساسیت بالا به لحن تورمی بیانیه."
     elif any(k in t for k in ["war", "attack", "missile", "strike", "conflict", "tension", "sanction", "crisis", "tariff", "emergency", "geopolitical", "middle east", "iran", "israel", "russia", "ukraine", "china"]):
         effect = "افزایش ریسک‌گریزی در بازارها؛ احتمال رشد دارایی‌های امن (طلا، دلار و فرانک) و افزایش نوسانات ناگهانی."
     elif any(k in t for k in ["meeting", "talks", "speech", "testifies", "remarks", "statement", "minute", "decision", "governor", "minister", "board"]):
-        effect = "در صورت انتشار سیگنال‌های جدید درباره سیاست‌های پولی یا نرخ بهره، باعث افزایش نوسان و تغییر جهت کوتاه‌مدت در جفت‌ارزهای مرتبط می‌شود."
+        effect = "در صورت انتشار سیگنال‌های جدید درباره سیاست‌های پولی یا تورم، باعث افزایش نوسان و تغییر جهت کوتاه‌مدت در جفت‌ارزهای مرتبط می‌شود."
     elif any(k in t for k in ["gdp", "employment", "jobs", "unemployment", "payroll", "retail sales", "pmi", "manufacturing", "services"]):
         effect = "شاخص کلیدی سلامت اقتصادی؛ انحراف داده از پیش‌بینی‌ها مستقیماً جهت حرکت ارز مربوطه و طلا را تعیین می‌کند."
     else:
@@ -343,39 +333,36 @@ def render_news(item, trans):
     maxw = W - 2 * pad
     tmp = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
 
-    body_en = (item.get("body") or item.get("snippet") or item["title"]).strip()
-    if len(body_en) > 360:
-        body_en = body_en[:357].rsplit(" ", 1)[0] + "..."
+    body_en = item.get("body") or item["title"]
+    fs_en = 32
+    while True:
+        f_en = bot.load_font(bot.BOLD_CANDIDATES, fs_en)
+        en_lines = wrap(tmp, body_en, f_en, maxw)
+        if len(en_lines) <= 6 or fs_en <= 22:
+            break
+        fs_en -= 2
+    en_lines = en_lines[:6]
 
-    body_fa = (trans or "").strip()
-    if len(body_fa) > 420:
-        body_fa = body_fa[:417].rsplit(" ", 1)[0] + "..."
-
-    f_head = bot.load_font(bot.BOLD_CANDIDATES, 25)
+    f_head = bot.load_font(bot.BOLD_CANDIDATES, 26)
     f_small = bot.load_font(bot.FONT_CANDIDATES, 22)
 
-    en_size = 31 if len(body_en) > 180 else 36
-    f_en = bot.load_font(bot.BOLD_CANDIDATES, en_size)
-    en_lines = wrap(tmp, body_en, f_en, maxw)[:6]
-    lh_en = int(en_size * 1.35)
-
-    fs = 34 if len(body_fa) > 200 else 40
+    fs = 34
     while True:
         f_fa = bot.load_font(bot.FONT_CANDIDATES, fs)
-        fa_lines = wrap(tmp, body_fa, f_fa, maxw, rtl=True) if body_fa else []
-        if len(fa_lines) <= 7 or fs <= 24:
+        fa_lines = wrap(tmp, trans, f_fa, maxw, rtl=True) if trans else []
+        if len(fa_lines) <= 7 or fs <= 22:
             break
         fs -= 2
     fa_lines = fa_lines[:7]
-    lh_fa = int(fs * 1.48)
+    lh_en, lh_fa = int(fs_en * 1.38), int(fs * 1.48)
 
     top = 38
     y_head = top
-    y_line1 = y_head + 54
+    y_line1 = y_head + 56
     y_en = y_line1 + 20
     y_line2 = y_en + len(en_lines) * lh_en + 12
     y_fa = y_line2 + 20
-    y_src = y_fa + len(fa_lines) * lh_fa + 8
+    y_src = y_fa + len(fa_lines) * lh_fa + 10
     block_end = y_src + 36
 
     bg = Image.open(bot.BG_PATH).convert("RGB")
@@ -387,7 +374,7 @@ def render_news(item, trans):
 
     scrim = Image.new("RGBA", img.size, (0, 0, 0, 0))
     sd = ImageDraw.Draw(scrim)
-    fade_end = min(H, block_end + 120)
+    fade_end = min(H, block_end + 110)
     for yy in range(fade_end):
         sd.line((0, yy, W, yy), fill=(0, 0, 0, int(185 * (1 - yy / fade_end) ** 1.15)))
     img = Image.alpha_composite(img, scrim)
@@ -398,16 +385,16 @@ def render_news(item, trans):
                stroke_width=2, stroke_fill=(0, 0, 0, 255), **kw)
 
     impact = item.get("impact") or "Medium"
-    bot.rounded_icon(d, pad, y_head + 12, bot.IMPACTS.get(impact, bot.IMPACTS["Medium"]), size=28)
-    T((pad + 40, y_head + 26), f"BREAKING NEWS  •  {impact.upper()} IMPACT", f_head, anchor="lm")
+    bot.rounded_icon(d, pad, y_head + 14, bot.IMPACTS.get(impact, bot.IMPACTS["Medium"]), size=30)
+    T((pad + 44, y_head + 28), f"BREAKING NEWS  •  {impact.upper()} IMPACT", f_head, anchor="lm")
     now = datetime.now(ZoneInfo(bot.TZ_NAME))
-    T((W - pad, y_head + 26), now.strftime("%H:%M  •  %b %d"), f_small, (220, 228, 245), "rm")
+    T((W - pad, y_head + 28), now.strftime("%H:%M  •  %b %d"), f_small, (220, 228, 245), "rm")
     d.line((pad, y_line1, W - pad, y_line1), fill=(255, 255, 255, 170), width=2)
 
     for i, line in enumerate(en_lines):
         T((pad, y_en + i * lh_en), line, f_en)
     if fa_lines:
-        d.line((pad, y_line2, W - pad, y_line2), fill=(255, 255, 255, 100), width=1)
+        d.line((pad, y_line2, W - pad, y_line2), fill=(255, 255, 255, 110), width=1)
         for i, line in enumerate(fa_lines):
             T((W - pad, y_fa + i * lh_fa), line, f_fa, (255, 224, 130), "ra",
               direction="rtl", language="fa")
@@ -421,13 +408,13 @@ def render_news(item, trans):
 
 def build_caption(item, trans):
     impact = item.get("impact") or "Medium"
-    body_en = (item.get("body") or item.get("snippet") or item["title"]).strip()
+    body_en = item.get("body") or item["title"]
     parts = [f"{EMOJI.get(impact, '🟠')} خبر فوری فارکس ({FA_LABEL.get(impact, '')})"]
     if trans:
         parts.append(f"📰 {trans}")
     else:
         parts.append(f"📰 {body_en}")
-    parts.append(analyze_market_impact(item["title"] + " " + body_en, impact))
+    parts.append(analyze_market_impact(body_en + " " + item.get("headline", ""), impact))
     if item.get("source"):
         parts.append(f"منبع: {item['source']}")
     parts.append(item["url"])
@@ -466,18 +453,15 @@ def run_check():
     pending = list(reversed(pending[:MAX_PER_RUN]))
     clean = []
     for it in pending:
-        item_copy = {k: v for k, v in it.items() if not k.startswith("_")}
-        if len(item_copy.get("snippet", "")) < 40:
-            full_text = extract_full_body(item_copy["url"], fallback_text=item_copy["title"])
-            item_copy["body"] = full_text
-        else:
-            item_copy["body"] = item_copy["snippet"]
-        clean.append(item_copy)
+        d = {k: v for k, v in it.items() if not k.startswith("_")}
+        d["body"] = extract_full_body(d["url"], d["title"])
+        d["title"] = d["body"]
+        clean.append(d)
 
     with open(PENDING_PATH, "w", encoding="utf-8") as f:
         json.dump(clean, f, ensure_ascii=False)
     for it in clean:
-        print(f"NEW [{it['impact']}] {it['body'][:120]}...")
+        print(f"NEW [{it['impact']}] {it['title'][:100]}")
     set_output("new", "true" if clean else "false")
     return 0
 
@@ -489,32 +473,27 @@ def run_post():
         pending = json.load(f)
     seen = load_seen()
     for it in pending:
-        body_en = (it.get("body") or it.get("snippet") or it["title"]).strip()
-        trans = translate(body_en)
+        text_to_translate = it.get("body") or it["title"]
+        trans = translate(text_to_translate)
         png = render_news(it, trans)
         bot.send_photo(png, build_caption(it, trans))
         seen.append(it["id"])
         save_seen(seen)
-        print("Posted:", body_en[:100])
+        print("Posted:", text_to_translate[:80])
     return 0
 
 
 def run_test():
-    body_sample = (
-        "At its meeting today, the Board decided to leave the cash rate target unchanged at 4.85 per cent. "
-        "Inflation remains elevated and recent data confirm that it is broadly based, reflecting high fuel "
-        "and other commodity prices affected by the conflict in the Middle East passing into domestic prices."
-    )
     item = {
         "id": "0",
         "impact": "High",
         "source": "rba.gov.au",
-        "url": "https://www.forexfactory.com/news/0",
-        "title": "Statement by the Monetary Policy Board: Monetary Policy Decision",
-        "snippet": body_sample,
-        "body": body_sample,
+        "url": "https://www.forexfactory.com/news/1441140",
+        "headline": "Statement by the Monetary Policy Board: Monetary Policy Decision",
+        "title": "At its meeting today, the Board decided to leave the cash rate target unchanged at 4.85 per cent. Inflation remains elevated and recent data confirm that it is broadly based, reflecting high fuel and other commodity prices affected by the conflict in the Middle East passing into domestic prices.",
+        "body": "At its meeting today, the Board decided to leave the cash rate target unchanged at 4.85 per cent. Inflation remains elevated and recent data confirm that it is broadly based, reflecting high fuel and other commodity prices affected by the conflict in the Middle East passing into domestic prices."
     }
-    trans = translate(body_sample)
+    trans = translate(item["body"])
     with open(os.path.join(HERE, "news_preview.png"), "wb") as f:
         f.write(render_news(item, trans))
     print("Saved news_preview.png")
