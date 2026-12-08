@@ -1,19 +1,7 @@
 #!/usr/bin/env python3
 """
-Forex Factory news watcher: new red/orange stories -> Persian translation ->
-image in the SFX theme -> Telegram channel.
-
-Modes:
-  --probe   fetch the page and print what was parsed (no state, nothing sent)
-  --check   find NEW red/orange stories, write pending.json, set GITHUB_OUTPUT new=true/false
-  --post    translate + render + send everything in pending.json
-  --test    render a sample image from fake data (no network) -> news_preview.png
-
-Environment:
-  BOT_TOKEN, CHAT_ID      Telegram (same as the calendar bot)
-  ANTHROPIC_API_KEY       optional: better translation with Claude (otherwise free Google Translate)
-  TEST_LATEST=true        --check: treat the latest red/orange story as new (for testing)
-  MAX_PER_RUN             max stories posted per run (default 5)
+Forex Factory news watcher: new red/orange stories -> Persian translation +
+Market impact analysis -> image in the SFX theme -> Telegram channel.
 """
 import io
 import json
@@ -32,7 +20,7 @@ import bot  # reuses fonts, background path, impact colors and the Telegram send
 HERE = bot.HERE
 SEEN_PATH = os.path.join(HERE, "seen.json")
 PENDING_PATH = os.path.join(HERE, "pending.json")
-PAGES = [u.strip() for u in os.getenv("NEWS_PAGES", "https://www.forexfactory.com/").split(",") if u.strip()]
+PAGES = ["https://www.forexfactory.com/news"]
 MAX_PER_RUN = int(os.getenv("MAX_PER_RUN", "5"))
 WANTED = ("High", "Medium")
 STORY_RE = re.compile(r"/news/(\d+)")
@@ -48,17 +36,27 @@ EMOJI = {"High": "🔴", "Medium": "🟠"}
 
 # ------------------------------------------------------------ fetch + parse
 def fetch_html(url):
+    print(f"[news_bot] Opening URL: {url}", flush=True)
     from playwright.sync_api import sync_playwright
     with sync_playwright() as p:
-        browser = p.chromium.launch(channel="chrome", headless=True)
+        browser = p.chromium.launch(
+            channel="chrome",
+            headless=False,
+            args=["--disable-blink-features=AutomationControlled"]
+        )
         page = browser.new_page()
         page.goto(url, wait_until="domcontentloaded", timeout=45000)
-        page.wait_for_timeout(4000)
-        html = page.content()
+        for _ in range(15):
+            page.wait_for_timeout(1000)
+            html = page.content()
+            if "Just a moment" not in html[:5000] and "cf-chl" not in html[:5000]:
+                break
         browser.close()
     if "Just a moment" in html[:5000] or "cf-chl" in html[:5000]:
         raise RuntimeError(f"Blocked by Cloudflare when fetching {url}")
     return html
+
+
 _IMPACT_PATTERNS = {
     "High": [r"(?:impact|icon|flag)[a-z0-9_-]*?[-_](?:red|high)(?![a-z0-9])",
              r"impact\W{1,3}(?:red|high)(?![a-z0-9])", r"high impact"],
@@ -92,7 +90,7 @@ def parse_news(html, base="https://www.forexfactory.com/"):
 
     items = []
     for sid, (a, title) in best.items():
-        if len(title) < 12:  # skip "5 comments"-style links
+        if len(title) < 12:
             continue
         box = a
         while box.parent is not None and box.parent.name not in ("body", "html", "[document]"):
@@ -145,7 +143,7 @@ def set_output(key, value):
     print(f"[output] {key}={value}")
 
 
-# ------------------------------------------------------------ translate
+# ------------------------------------------------------------ translate & market impact
 def translate(text):
     key = os.getenv("ANTHROPIC_API_KEY")
     if key:
@@ -154,7 +152,7 @@ def translate(text):
                 "https://api.anthropic.com/v1/messages",
                 headers={"x-api-key": key, "anthropic-version": "2023-06-01",
                          "content-type": "application/json"},
-                json={"model": os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5"),
+                json={"model": os.getenv("ANTHROPIC_MODEL", "claude-3-5-haiku-latest"),
                       "max_tokens": 400,
                       "messages": [{"role": "user", "content":
                                     "Translate this forex/financial news headline into natural, accurate "
@@ -163,14 +161,77 @@ def translate(text):
                 timeout=60)
             r.raise_for_status()
             return r.json()["content"][0]["text"].strip().strip('"')
-        except Exception as e:  # fall back to the free translator
+        except Exception as e:
             print("Claude translation failed, using Google Translate:", e)
     try:
         from deep_translator import GoogleTranslator
         return GoogleTranslator(source="en", target="fa").translate(text).strip()
     except Exception as e:
-        print("Translation failed:", e)
-        return ""
+        print("Google Translate failed, trying fallback:", e)
+    try:
+        r = requests.get(
+            "https://api.mymemory.translated.net/get",
+            params={"q": text[:450], "langpair": "en|fa"},
+            timeout=15
+        ).json()
+        t = r.get("responseData", {}).get("translatedText", "").strip()
+        if t and "MYMEMORY WARNING" not in t.upper():
+            return t
+    except Exception as e:
+        print("Fallback translation failed:", e)
+    return ""
+
+
+def analyze_market_impact(title, impact):
+    t = title.lower()
+
+    assets = []
+    if any(k in t for k in ["fed", "fomc", "powell", "us ", "u.s.", "usd", "dollar", "treasury", "american", "wall street", "white house", "trump", "biden", "non-farm", "nfp", "cpi", "pce"]):
+        assets.append("دلار آمریکا (USD) و طلا (XAUUSD)")
+    if any(k in t for k in ["ecb", "lagarde", "euro", "eur", "eurozone", "germany", "german", "france"]):
+        assets.append("یورو (EUR)")
+    if any(k in t for k in ["boe", "bailey", "uk ", "u.k.", "gbp", "pound", "britain", "british", "sterling"]):
+        assets.append("پوند انگلیس (GBP)")
+    if any(k in t for k in ["boj", "ueda", "japan", "japanese", "yen", "jpy", "tokyo", "katayama"]):
+        assets.append("ین ژاپن (JPY)")
+    if any(k in t for k in ["gold", "bullion", "xau", "precious metal"]):
+        if "دلار آمریکا (USD) و طلا (XAUUSD)" not in assets:
+            assets.append("انس جهانی طلا (XAUUSD)")
+    if any(k in t for k in ["oil", "opec", "crude", "brent", "wti", "energy", "gas"]):
+        assets.append("نفت جهانی (WTI / Brent) و دلار کانادا (CAD)")
+    if any(k in t for k in ["rba", "australia", "aussie", "aud"]):
+        assets.append("دلار استرالیا (AUD)")
+    if any(k in t for k in ["boc", "canada", "canadian", "cad", "macklem"]):
+        assets.append("دلار کانادا (CAD)")
+    if any(k in t for k in ["snb", "swiss", "switzerland", "chf"]):
+        assets.append("فرانک سوئیس (CHF)")
+    if any(k in t for k in ["bitcoin", "btc", "crypto", "ethereum", "sec"]):
+        assets.append("بازار کریپتو و بیت‌کوین")
+    if any(k in t for k in ["s&p", "nasdaq", "dow", "stock", "equities", "tech"]):
+        assets.append("شاخص‌های بورس آمریکا")
+
+    asset_str = "، ".join(dict.fromkeys(assets)) if assets else "جفت‌ارزهای اصلی بازار فارکس و طلا"
+
+    if any(k in t for k in ["rate hike", "hawkish", "higher for longer", "inflation rises", "hotter", "surge", "beat", "stronger", "tighten"]):
+        effect = "تقویت احتمالی ارز مربوطه (نگاه انقباضی/هاوکیش) و فشار نزولی مقطعی بر طلا و دارایی‌های پرریسک."
+    elif any(k in t for k in ["rate cut", "dovish", "cooling", "slowdown", "weaker", "miss", "drop", "fall", "recession", "stimulus", "ease"]):
+        effect = "تضعیف احتمالی ارز مربوطه (نگاه انبساطی/داویش) و حمایت از رشد انس طلا و شاخص‌های سهام."
+    elif any(k in t for k in ["war", "attack", "missile", "strike", "conflict", "tension", "sanction", "crisis", "tariff", "emergency", "geopolitical", "middle east", "iran", "israel", "russia", "ukraine", "china"]):
+        effect = "افزایش ریسک‌گریزی در بازارها؛ احتمال رشد دارایی‌های امن (طلا، دلار و فرانک) و افزایش نوسانات ناگهانی."
+    elif any(k in t for k in ["meeting", "talks", "speech", "testifies", "remarks", "statement", "minute", "decision", "governor", "minister", "restrictive"]):
+        effect = "در صورت انتشار سیگنال‌های جدید درباره سیاست‌های پولی یا تجاری، باعث افزایش نوسان و تغییر جهت کوتاه‌مدت در جفت‌ارزهای مرتبط می‌شود."
+    elif any(k in t for k in ["gdp", "employment", "jobs", "unemployment", "payroll", "retail sales", "pmi", "manufacturing", "services"]):
+        effect = "شاخص کلیدی سلامت اقتصادی؛ انحراف داده از پیش‌بینی‌ها مستقیماً جهت حرکت ارز مربوطه و طلا را تعیین می‌کند."
+    else:
+        effect = "این خبر با توجه به درجه اهمیت بالا، پتانسیل ایجاد نوسانات لحظه‌ای و تغییر مومنتوم در بازارهای مرتبط را دارد."
+
+    vol = "شدید و لحظه‌ای 🔴" if impact == "High" else "متوسط تا بالا 🟠"
+    return (
+        f"📊 تحلیل و تاثیر احتمالی بر بازار:\n"
+        f"• دارایی‌های درگیر: {asset_str}\n"
+        f"• جهت و سناریو: {effect}\n"
+        f"• میزان نوسان احتمالی: {vol}"
+    )
 
 
 # ------------------------------------------------------------ render
@@ -210,7 +271,6 @@ def render_news(item, trans):
     fa_lines = fa_lines[:7]
     lh_en, lh_fa = 54, int(fs * 1.5)
 
-    # layout (top block)
     top = 44
     y_head = top
     y_line1 = y_head + 60
@@ -263,9 +323,12 @@ def render_news(item, trans):
 
 def build_caption(item, trans):
     impact = item.get("impact") or "Medium"
-    parts = [f"{EMOJI.get(impact, '🟠')} خبر مهم ({FA_LABEL.get(impact, '')})"]
+    parts = [f"{EMOJI.get(impact, '🟠')} خبر فوری فارکس ({FA_LABEL.get(impact, '')})"]
     if trans:
-        parts.append(trans)
+        parts.append(f"📰 {trans}")
+    else:
+        parts.append(f"📰 {item['title']}")
+    parts.append(analyze_market_impact(item["title"], impact))
     if item.get("source"):
         parts.append(f"منبع: {item['source']}")
     parts.append(item["url"])
@@ -281,11 +344,8 @@ def run_probe():
     print(f"Stories parsed: {len(items)}   by impact: {counts}")
     for it in items[:12]:
         print(f"  [{it['impact'] or '-':6}] {it['id']}  {it['title'][:90]}  (from {it['source'] or '?'})")
-    print("\n--- raw HTML of the first 3 stories (for debugging) ---")
-    for it in items[:3]:
-        print(it["_box"], "\n")
     if not items:
-        print("WARNING: no stories found. The page layout may differ from what the parser expects.")
+        print("WARNING: no stories found.")
         return 1
     return 0
 
@@ -293,23 +353,18 @@ def run_probe():
 def run_check():
     items = fetch_items()
     if not items:
-        print("WARNING: no stories parsed (blocked or layout changed). Run the probe.")
+        print("WARNING: no stories parsed (blocked or layout changed).")
         return 1
     wanted = [it for it in items if it["impact"] in WANTED]
     print(f"Parsed {len(items)} stories, {len(wanted)} red/orange.")
     test_latest = os.getenv("TEST_LATEST", "").lower() == "true"
 
-    if not os.path.exists(SEEN_PATH):
-        save_seen([it["id"] for it in items])
-        print("First run: current stories recorded as already seen (nothing posted).")
-        pending = wanted[:1] if test_latest else []
-    else:
-        seen = set(load_seen())
-        pending = [it for it in wanted if it["id"] not in seen]
-        if test_latest and not pending:
-            pending = wanted[:1]
+    seen = set(load_seen())
+    pending = [it for it in wanted if it["id"] not in seen]
+    if test_latest and not pending:
+        pending = wanted[:1]
 
-    pending = list(reversed(pending[:MAX_PER_RUN]))  # oldest first
+    pending = list(reversed(pending[:MAX_PER_RUN]))
     clean = [{k: v for k, v in it.items() if not k.startswith("_")} for it in pending]
     with open(PENDING_PATH, "w", encoding="utf-8") as f:
         json.dump(clean, f, ensure_ascii=False)
@@ -320,6 +375,8 @@ def run_check():
 
 
 def run_post():
+    if not os.path.exists(PENDING_PATH):
+        return 0
     with open(PENDING_PATH, encoding="utf-8") as f:
         pending = json.load(f)
     seen = load_seen()
@@ -337,10 +394,12 @@ def run_test():
     item = {"id": "0", "impact": "High", "source": "@financialjuice",
             "url": "https://www.forexfactory.com/news/0",
             "title": "Japan Finance Minister Katayama held an online meeting with US Treasury Secretary Bessent"}
-    trans = "وزیر دارایی ژاپن، کاتایاما، با وزیر خزانه‌داری آمریکا، بسنت، یک نشست آنلاین برگزار کرد"
+    trans = translate(item["title"]) or "وزیر دارایی ژاپن، کاتایاما، با وزیر خزانه‌داری آمریکا، بسنت، یک نشست آنلاین برگزار کرد"
     with open(os.path.join(HERE, "news_preview.png"), "wb") as f:
         f.write(render_news(item, trans))
     print("Saved news_preview.png")
+    print("--- Sample Caption ---")
+    print(build_caption(item, trans))
     return 0
 
 
