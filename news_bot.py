@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-Forex Factory news watcher: new red/orange stories -> Persian translation +
-Market impact analysis -> image in the SFX theme -> Telegram channel.
+Forex Factory news watcher: new red/orange stories (excluding user comments) ->
+Persian translation of title & summary -> image in the SFX theme (EN + FA) ->
+Market impact analysis caption -> Telegram channels.
 """
 import io
 import json
@@ -75,34 +76,55 @@ def classify(html):
     return None
 
 
+def extract_snippet(box, title):
+    raw_lines = [ln.strip() for ln in box.get_text("\n", strip=True).splitlines() if ln.strip()]
+    clean_parts = []
+    for ln in raw_lines:
+        if ln == title or title in ln:
+            continue
+        if ln.startswith("From ") or " ago" in ln or "comment" in ln.lower() or "replies" in ln.lower():
+            continue
+        if len(ln) > 35:
+            clean_parts.append(ln)
+    snippet = " ".join(clean_parts).strip()
+    return snippet[:380]
+
+
 def parse_news(html, base="https://www.forexfactory.com/"):
     from bs4 import BeautifulSoup
     soup = BeautifulSoup(html, "html.parser")
     best = {}
     for a in soup.find_all("a", href=True):
-        m = STORY_RE.search(a["href"])
+        href = a["href"]
+        # Ignore user comments and reply links completely
+        if "/comment/" in href.lower() or "#comment" in href.lower():
+            continue
+        m = STORY_RE.search(href)
         if not m:
             continue
         text = a.get_text(" ", strip=True)
+        if len(text) < 12 or "comment" in text.lower():
+            continue
         sid = m.group(1)
         if sid not in best or len(text) > len(best[sid][1]):
             best[sid] = (a, text)
 
     items = []
     for sid, (a, title) in best.items():
-        if len(title) < 12:
-            continue
         box = a
         while box.parent is not None and box.parent.name not in ("body", "html", "[document]"):
             ids = {STORY_RE.search(x["href"]).group(1)
-                   for x in box.parent.find_all("a", href=True) if STORY_RE.search(x["href"])}
+                   for x in box.parent.find_all("a", href=True)
+                   if STORY_RE.search(x["href"]) and "/comment/" not in x["href"].lower()}
             if len(ids) > 1:
                 break
             box = box.parent
         src = re.search(r"From\s+([^\s|]+)", box.get_text(" ", strip=True))
+        snippet = extract_snippet(box, title)
         items.append({
             "id": sid,
             "title": title,
+            "snippet": snippet,
             "url": urldefrag(urljoin(base, a["href"]))[0],
             "source": src.group(1) if src else "",
             "impact": classify(str(box)),
@@ -145,6 +167,9 @@ def set_output(key, value):
 
 # ------------------------------------------------------------ translate & market impact
 def translate(text):
+    if not text or not text.strip():
+        return ""
+    text = text.strip()
     key = os.getenv("ANTHROPIC_API_KEY")
     if key:
         try:
@@ -153,21 +178,25 @@ def translate(text):
                 headers={"x-api-key": key, "anthropic-version": "2023-06-01",
                          "content-type": "application/json"},
                 json={"model": os.getenv("ANTHROPIC_MODEL", "claude-3-5-haiku-latest"),
-                      "max_tokens": 400,
+                      "max_tokens": 450,
                       "messages": [{"role": "user", "content":
-                                    "Translate this forex/financial news headline into natural, accurate "
+                                    "Translate this forex/financial news into natural, accurate "
                                     "Persian (Farsi) as used by Iranian traders. Keep currency pairs, tickers, "
                                     "names and numbers exactly. Output only the translation.\n\n" + text}]},
                 timeout=60)
             r.raise_for_status()
             return r.json()["content"][0]["text"].strip().strip('"')
         except Exception as e:
-            print("Claude translation failed, using Google Translate:", e)
+            print("Claude translation failed:", e)
+
     try:
         from deep_translator import GoogleTranslator
-        return GoogleTranslator(source="en", target="fa").translate(text).strip()
+        res = GoogleTranslator(source="en", target="fa").translate(text[:480])
+        if res and res.strip():
+            return res.strip()
     except Exception as e:
         print("Google Translate failed, trying fallback:", e)
+
     try:
         r = requests.get(
             "https://api.mymemory.translated.net/get",
@@ -179,11 +208,12 @@ def translate(text):
             return t
     except Exception as e:
         print("Fallback translation failed:", e)
+
     return ""
 
 
-def analyze_market_impact(title, impact):
-    t = title.lower()
+def analyze_market_impact(title, snippet, impact):
+    t = (title + " " + (snippet or "")).lower()
 
     assets = []
     if any(k in t for k in ["fed", "fomc", "powell", "us ", "u.s.", "usd", "dollar", "treasury", "american", "wall street", "white house", "trump", "biden", "non-farm", "nfp", "cpi", "pce"]):
@@ -197,9 +227,9 @@ def analyze_market_impact(title, impact):
     if any(k in t for k in ["gold", "bullion", "xau", "precious metal"]):
         if "دلار آمریکا (USD) و طلا (XAUUSD)" not in assets:
             assets.append("انس جهانی طلا (XAUUSD)")
-    if any(k in t for k in ["oil", "opec", "crude", "brent", "wti", "energy", "gas"]):
+    if any(k in t for k in ["oil", "opec", "crude", "brent", "wti", "energy", "gas", "fuel"]):
         assets.append("نفت جهانی (WTI / Brent) و دلار کانادا (CAD)")
-    if any(k in t for k in ["rba", "australia", "aussie", "aud"]):
+    if any(k in t for k in ["rba", "australia", "aussie", "aud", "monetary policy board"]):
         assets.append("دلار استرالیا (AUD)")
     if any(k in t for k in ["boc", "canada", "canadian", "cad", "macklem"]):
         assets.append("دلار کانادا (CAD)")
@@ -212,13 +242,15 @@ def analyze_market_impact(title, impact):
 
     asset_str = "، ".join(dict.fromkeys(assets)) if assets else "جفت‌ارزهای اصلی بازار فارکس و طلا"
 
-    if any(k in t for k in ["rate hike", "hawkish", "higher for longer", "inflation rises", "hotter", "surge", "beat", "stronger", "tighten"]):
+    if any(k in t for k in ["unchanged", "hold", "pause", "steady", "keep rates", "leave the cash rate"]):
+        effect = "تثبیت نرخ بهره؛ تمرکز معامله‌گران بر لحن بیانیه و چشم‌انداز تورمی است. در صورت لحن انقباضی (هاوکیش)، ارز مربوطه تقویت می‌شود."
+    elif any(k in t for k in ["rate hike", "hawkish", "higher for longer", "inflation rises", "inflation remains elevated", "hotter", "surge", "beat", "stronger", "tighten"]):
         effect = "تقویت احتمالی ارز مربوطه (نگاه انقباضی/هاوکیش) و فشار نزولی مقطعی بر طلا و دارایی‌های پرریسک."
     elif any(k in t for k in ["rate cut", "dovish", "cooling", "slowdown", "weaker", "miss", "drop", "fall", "recession", "stimulus", "ease"]):
         effect = "تضعیف احتمالی ارز مربوطه (نگاه انبساطی/داویش) و حمایت از رشد انس طلا و شاخص‌های سهام."
     elif any(k in t for k in ["war", "attack", "missile", "strike", "conflict", "tension", "sanction", "crisis", "tariff", "emergency", "geopolitical", "middle east", "iran", "israel", "russia", "ukraine", "china"]):
         effect = "افزایش ریسک‌گریزی در بازارها؛ احتمال رشد دارایی‌های امن (طلا، دلار و فرانک) و افزایش نوسانات ناگهانی."
-    elif any(k in t for k in ["meeting", "talks", "speech", "testifies", "remarks", "statement", "minute", "decision", "governor", "minister", "restrictive"]):
+    elif any(k in t for k in ["meeting", "talks", "speech", "testifies", "remarks", "statement", "minute", "decision", "governor", "minister"]):
         effect = "در صورت انتشار سیگنال‌های جدید درباره سیاست‌های پولی یا تجاری، باعث افزایش نوسان و تغییر جهت کوتاه‌مدت در جفت‌ارزهای مرتبط می‌شود."
     elif any(k in t for k in ["gdp", "employment", "jobs", "unemployment", "payroll", "retail sales", "pmi", "manufacturing", "services"]):
         effect = "شاخص کلیدی سلامت اقتصادی؛ انحراف داده از پیش‌بینی‌ها مستقیماً جهت حرکت ارز مربوطه و طلا را تعیین می‌کند."
@@ -227,7 +259,7 @@ def analyze_market_impact(title, impact):
 
     vol = "شدید و لحظه‌ای 🔴" if impact == "High" else "متوسط تا بالا 🟠"
     return (
-        f"📊 تحلیل و تاثیر احتمالی بر بازار:\n"
+        f"📊 تحلیل و تاثیرات احتمالی بر بازار:\n"
         f"• دارایی‌های درگیر: {asset_str}\n"
         f"• جهت و سناریو: {effect}\n"
         f"• میزان نوسان احتمالی: {vol}"
@@ -251,32 +283,32 @@ def wrap(d, text, font, max_w, rtl=False):
     return lines
 
 
-def render_news(item, trans):
+def render_news(item, trans_full):
     W = H = 1080
     pad = 48
     maxw = W - 2 * pad
     tmp = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
 
-    f_en = bot.load_font(bot.BOLD_CANDIDATES, 40)
+    f_en = bot.load_font(bot.BOLD_CANDIDATES, 36)
     f_head = bot.load_font(bot.BOLD_CANDIDATES, 26)
     f_small = bot.load_font(bot.FONT_CANDIDATES, 24)
-    en_lines = wrap(tmp, item["title"], f_en, maxw)[:4]
-    fs = 46
+    en_lines = wrap(tmp, item["title"], f_en, maxw)[:3]
+    fs = 38
     while True:
         f_fa = bot.load_font(bot.FONT_CANDIDATES, fs)
-        fa_lines = wrap(tmp, trans, f_fa, maxw, rtl=True) if trans else []
-        if len(fa_lines) <= 6 or fs <= 28:
+        fa_lines = wrap(tmp, trans_full, f_fa, maxw, rtl=True) if trans_full else []
+        if len(fa_lines) <= 8 or fs <= 26:
             break
         fs -= 2
-    fa_lines = fa_lines[:7]
-    lh_en, lh_fa = 54, int(fs * 1.5)
+    fa_lines = fa_lines[:9]
+    lh_en, lh_fa = 48, int(fs * 1.45)
 
-    top = 44
+    top = 40
     y_head = top
-    y_line1 = y_head + 60
-    y_en = y_line1 + 26
-    y_line2 = y_en + len(en_lines) * lh_en + 14
-    y_fa = y_line2 + 26
+    y_line1 = y_head + 56
+    y_en = y_line1 + 22
+    y_line2 = y_en + len(en_lines) * lh_en + 12
+    y_fa = y_line2 + 22
     y_src = y_fa + len(fa_lines) * lh_fa + 10
     block_end = y_src + 40
 
@@ -289,9 +321,9 @@ def render_news(item, trans):
 
     scrim = Image.new("RGBA", img.size, (0, 0, 0, 0))
     sd = ImageDraw.Draw(scrim)
-    fade_end = min(H, block_end + 110)
+    fade_end = min(H, block_end + 120)
     for yy in range(fade_end):
-        sd.line((0, yy, W, yy), fill=(0, 0, 0, int(165 * (1 - yy / fade_end) ** 1.25)))
+        sd.line((0, yy, W, yy), fill=(0, 0, 0, int(185 * (1 - yy / fade_end) ** 1.2)))
     img = Image.alpha_composite(img, scrim)
     d = ImageDraw.Draw(img)
 
@@ -309,7 +341,7 @@ def render_news(item, trans):
     for i, line in enumerate(en_lines):
         T((pad, y_en + i * lh_en), line, f_en)
     if fa_lines:
-        d.line((pad, y_line2, W - pad, y_line2), fill=(255, 255, 255, 90), width=1)
+        d.line((pad, y_line2, W - pad, y_line2), fill=(255, 255, 255, 110), width=1)
         for i, line in enumerate(fa_lines):
             T((W - pad, y_fa + i * lh_fa), line, f_fa, (255, 224, 130), "ra",
               direction="rtl", language="fa")
@@ -321,18 +353,22 @@ def render_news(item, trans):
     return out.getvalue()
 
 
-def build_caption(item, trans):
+def build_caption(item, trans_title, trans_snippet=""):
     impact = item.get("impact") or "Medium"
     parts = [f"{EMOJI.get(impact, '🟠')} خبر فوری فارکس ({FA_LABEL.get(impact, '')})"]
-    if trans:
-        parts.append(f"📰 {trans}")
+    if trans_title:
+        parts.append(f"📰 {trans_title}")
     else:
         parts.append(f"📰 {item['title']}")
-    parts.append(analyze_market_impact(item["title"], impact))
+    if trans_snippet:
+        parts.append(f"📝 خلاصه خبر: {trans_snippet}")
+    elif item.get("snippet"):
+        parts.append(f"📝 {item['snippet']}")
+    parts.append(analyze_market_impact(item["title"], item.get("snippet", ""), impact))
     if item.get("source"):
         parts.append(f"منبع: {item['source']}")
     parts.append(item["url"])
-    return "\n\n".join(parts)[:1000]
+    return "\n\n".join(parts)[:1020]
 
 
 # ------------------------------------------------------------ modes
@@ -381,9 +417,11 @@ def run_post():
         pending = json.load(f)
     seen = load_seen()
     for it in pending:
-        trans = translate(it["title"])
-        png = render_news(it, trans)
-        bot.send_photo(png, build_caption(it, trans))
+        t_title = translate(it["title"])
+        t_snip = translate(it.get("snippet", "")) if it.get("snippet") else ""
+        img_fa = f"{t_title} — {t_snip}".strip(" —") if t_title else t_snip
+        png = render_news(it, img_fa)
+        bot.send_photo(png, build_caption(it, t_title, t_snip))
         seen.append(it["id"])
         save_seen(seen)
         print("Posted:", it["title"])
@@ -391,15 +429,17 @@ def run_post():
 
 
 def run_test():
-    item = {"id": "0", "impact": "High", "source": "@financialjuice",
+    item = {"id": "0", "impact": "High", "source": "rba.gov.au",
             "url": "https://www.forexfactory.com/news/0",
-            "title": "Japan Finance Minister Katayama held an online meeting with US Treasury Secretary Bessent"}
-    trans = translate(item["title"]) or "وزیر دارایی ژاپن، کاتایاما، با وزیر خزانه‌داری آمریکا، بسنت، یک نشست آنلاین برگزار کرد"
+            "title": "Statement by the Monetary Policy Board: Monetary Policy Decision",
+            "snippet": "At its meeting today, the Board decided to leave the cash rate target unchanged at 4.85 per cent."}
+    t_title = translate(item["title"]) or "بیانیه هیئت سیاست پولی: تصمیم سیاست پولی"
+    t_snip = translate(item["snippet"]) or "هیئت مدیره در نشست امروز تصمیم گرفت نرخ بهره نقدی را بدون تغییر در سطح ۴.۸۵ درصد نگه دارد."
     with open(os.path.join(HERE, "news_preview.png"), "wb") as f:
-        f.write(render_news(item, trans))
+        f.write(render_news(item, f"{t_title} — {t_snip}"))
     print("Saved news_preview.png")
     print("--- Sample Caption ---")
-    print(build_caption(item, trans))
+    print(build_caption(item, t_title, t_snip))
     return 0
 
 
