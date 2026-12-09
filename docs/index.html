@@ -35,8 +35,8 @@
   button.gold{background:var(--accent);color:#1a1405;font-weight:bold}
   button.ghost{background:transparent;border:1px solid var(--line);color:var(--text)}
   button:disabled{opacity:.5;cursor:not-allowed}
-  .row{display:flex;gap:10px;align-items:end}
-  .row > *{flex:1}
+  .row{display:flex;gap:10px;align-items:end;flex-wrap:wrap}
+  .row > *{flex:1;min-width:130px}
   .row button{flex:0 0 auto;width:auto;margin:0}
   .status{font-size:13px;margin-top:8px;min-height:20px}
   .ok{color:var(--green)} .bad{color:var(--red)}
@@ -80,12 +80,27 @@
 
   <hr>
 
-  <h3>ارسال اخبار فوری بر اساس تاریخ دلخواه (حتی تکراری)</h3>
-  <p class="hint">یک تاریخ انتخاب کنید تا تمام اخبار قرمز و نارنجی آن تاریخ در کانال ارسال شوند (حتی اگر قبلاً ارسال شده باشند).</p>
+  <h3>ارسال اخبار فوری بر اساس تاریخ دلخواه و تعداد (حتی تکراری)</h3>
+  <p class="hint">تاریخ و تعداد خبر را انتخاب کنید تا آخرین اخبار قرمز و نارنجی بخش News / Hot Story در کانال ارسال شوند (حتی اگر قبلاً ارسال شده باشند).</p>
   <div class="row">
     <div>
       <label>انتخاب تاریخ خبر (میلادی)</label>
       <input id="newsDate" type="date">
+    </div>
+    <div>
+      <label>تعداد آخرین اخبار</label>
+      <select id="newsCount">
+        <option value="1">۱ خبر آخر</option>
+        <option value="2">۲ خبر آخر</option>
+        <option value="3" selected>۳ خبر آخر</option>
+        <option value="4">۴ خبر آخر</option>
+        <option value="5">۵ خبر آخر</option>
+        <option value="6">۶ خبر آخر</option>
+        <option value="7">۷ خبر آخر</option>
+        <option value="8">۸ خبر آخر</option>
+        <option value="9">۹ خبر آخر</option>
+        <option value="10">۱۰ خبر آخر</option>
+      </select>
     </div>
     <button id="sendNewsByDate" class="ghost">ارسال اخبار این تاریخ</button>
   </div>
@@ -233,8 +248,9 @@ async function triggerAgent(suffix, statusElId, btnIds) {
 $("sendNews").onclick = () => triggerAgent("|news", "newsStatus", ["sendNews", "sendNewsByDate"]);
 $("sendNewsByDate").onclick = () => {
   const d = $("newsDate").value;
+  const c = $("newsCount").value || "1";
   if (!d) return toast("لطفاً ابتدا یک تاریخ انتخاب کنید.");
-  triggerAgent(`|news_date|${d}`, "newsStatus", ["sendNews", "sendNewsByDate"]);
+  triggerAgent(`|news_date|${d}|${c}`, "newsStatus", ["sendNews", "sendNewsByDate"]);
 };
 $("sendActual").onclick = () => triggerAgent("", "actualStatus", ["sendActual", "sendForce"]);
 $("sendForce").onclick = () => triggerAgent("|force", "actualStatus", ["sendActual", "sendForce"]);
