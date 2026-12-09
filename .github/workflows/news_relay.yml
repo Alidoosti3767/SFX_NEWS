@@ -9,6 +9,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: news-relay
+  cancel-in-progress: false
+
 jobs:
   publish:
     runs-on: ubuntu-latest
@@ -49,9 +53,13 @@ jobs:
                   print("Sent to", ch, ":", text_en[:80])
           EOF
       - name: Cleanup relay file
+        if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git rm -f "${{ github.event.inputs.news_file }}"
-          git commit -m "cleanup news relay"
-          git push
+          git rm -f "${{ github.event.inputs.news_file }}" 2>/dev/null || true
+          if ! git diff --cached --quiet; then
+            git commit -m "cleanup news relay"
+            git pull --rebase
+            git push
+          fi
