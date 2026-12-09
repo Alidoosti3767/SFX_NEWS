@@ -517,8 +517,7 @@ def analyze_market_impact(text, impact):
     return (
         f"📊 تحلیل و تاثیرات احتمالی بر بازار:\n"
         f"• دارایی‌های درگیر: {asset_str}\n"
-        f"• جهت و سناریو: {effect}
-"
+        f"• جهت و سناریو: {effect}\n"
         f"• میزان نوسان احتمالی: {vol}"
     )
 
