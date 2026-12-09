@@ -66,23 +66,37 @@ def classify(raw_html_or_text: str) -> str:
 
 
 def _fetch_with_playwright(url: str) -> str:
-    """Bypass Cloudflare 403 using headless Chromium via Playwright."""
+    """Bypass Cloudflare 403 using system Chrome/Edge on Windows or Playwright Chromium on Linux."""
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
         subprocess.run([sys.executable, "-m", "pip", "install", "playwright"], check=False)
         from playwright.sync_api import sync_playwright
 
-    def _run_browser() -> str:
-        with sync_playwright() as p:
-            browser = p.chromium.launch(
-                headless=True,
-                args=[
-                    "--disable-blink-features=AutomationControlled",
-                    "--no-sandbox",
-                    "--disable-dev-shm-usage",
-                ],
-            )
+    launch_args = [
+        "--disable-blink-features=AutomationControlled",
+        "--no-sandbox",
+        "--disable-dev-shm-usage",
+    ]
+
+    with sync_playwright() as p:
+        browser = None
+        last_err = None
+        # Try installed Windows browsers first so no restricted CDN download is needed
+        for ch in ("chrome", "msedge", None):
+            try:
+                kw = {"headless": True, "args": launch_args}
+                if ch:
+                    kw["channel"] = ch
+                browser = p.chromium.launch(**kw)
+                break
+            except Exception as e:
+                last_err = e
+
+        if browser is None:
+            raise RuntimeError(f"Could not launch Chrome, Edge, or Chromium: {last_err}")
+
+        try:
             context = browser.new_context(
                 user_agent=HEADERS["User-Agent"],
                 viewport={"width": 1366, "height": 768},
@@ -97,29 +111,20 @@ def _fetch_with_playwright(url: str) -> str:
                 page.wait_for_selector("a[href*='/news/'], .flexposts__item, tr.calendar__row", timeout=12000)
             except Exception:
                 page.wait_for_timeout(4000)
-            html = page.content()
+            return page.content()
+        finally:
             browser.close()
-            return html
-
-    try:
-        return _run_browser()
-    except Exception as e:
-        if "Executable doesn't exist" in str(e) or "playwright install" in str(e).lower():
-            print("Installing Chromium for Playwright (first time only)...")
-            subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"], check=True)
-            return _run_browser()
-        raise
 
 
 def fetch_html(url: str) -> str:
-    """Fetch HTML with requests first, falling back to Playwright on 403/Cloudflare block."""
+    """Fetch HTML with requests first, falling back to local browser on 403/Cloudflare block."""
     try:
         r = requests.get(url, headers=HEADERS, timeout=25)
         if r.status_code == 200 and "Just a moment..." not in r.text and "cf-browser-verification" not in r.text:
             return r.text
-        print(f"Direct HTTP {r.status_code} for {url}; switching to browser mode...")
+        print(f"Direct HTTP {r.status_code} for {url}; switching to local browser mode...")
     except Exception as e:
-        print(f"Direct request failed ({e}); switching to browser mode...")
+        print(f"Direct request failed ({e}); switching to local browser mode...")
 
     return _fetch_with_playwright(url)
 
