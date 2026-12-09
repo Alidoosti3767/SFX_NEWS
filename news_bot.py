@@ -3,7 +3,7 @@
 Forex Factory news watcher: new red/orange stories from Hot Stories & News
 (follows full story link + extracts trader-relevant summary, strictly no comments or site modals)
 -> Persian translation + term fixes + smart truncation + Market impact analysis
--> SFX theme image -> Telegram with channel footer tags.
+-> SFX theme image -> Telegram (@Hossein_sfx2 only) with channel footer tags.
 """
 import io
 import json
@@ -17,12 +17,13 @@ from zoneinfo import ZoneInfo
 import requests
 from PIL import Image, ImageDraw
 
-import bot  # reuses fonts, background path, impact colors and the Telegram sender
+import bot  # reuses fonts, background path, impact colors and BOT_TOKEN
 
 HERE = bot.HERE
 SEEN_PATH = os.path.join(HERE, "seen.json")
 PENDING_PATH = os.path.join(HERE, "pending.json")
 PROFILE_DIR = os.path.join(HERE, ".sfx_chrome_profile")
+NEWS_CHAT_ID = "@Hossein_sfx2"
 PAGES = [
     "https://www.forexfactory.com/news/hot",
     "https://www.forexfactory.com/news",
@@ -41,8 +42,8 @@ HEADERS = {
 FA_LABEL = {"High": "اهمیت بالا", "Medium": "اهمیت متوسط"}
 EMOJI = {"High": "🔴", "Medium": "🟠"}
 
-# فوتر ثابت پایین تمام پست‌ها (مطابق الگوی کانال)
-FOOTER_TAGS = "\n\n🆔 @Signal_sfx\n🆔 @Hossein_sfx2"
+# فوتر ثابت پایین پست‌های اخبار فوری
+FOOTER_TAGS = "\n\n🆔 @Hossein_sfx2"
 
 BANNED_PHRASES = [
     "site moderators",
@@ -74,6 +75,16 @@ TRADER_KEYWORDS = [
 ]
 
 
+def send_news_photo(png, caption):
+    r = requests.post(
+        f"https://api.telegram.org/bot{bot.BOT_TOKEN}/sendPhoto",
+        data={"chat_id": NEWS_CHAT_ID, "caption": caption},
+        files={"photo": ("news.png", png, "image/png")},
+        timeout=60,
+    )
+    r.raise_for_status()
+
+
 def fix_persian_terms(text: str) -> str:
     """اصلاح خودکار غلط‌های رایج مترجم ماشینی و حذف هشتگ‌های انگلیسی اضافی در کل متن"""
     if not text:
@@ -89,9 +100,7 @@ def fix_persian_terms(text: str) -> str:
     for pattern, replacement in replacements.items():
         text = re.sub(pattern, replacement, text)
 
-    # حذف هشتگ‌های انگلیسی اضافی
     text = re.sub(r"#[A-Za-z0-9_]+", "", text)
-    # پاک‌سازی فاصله‌های اضافی ایجاد شده
     text = re.sub(r" {2,}", " ", text).strip()
     return text
 
@@ -689,12 +698,12 @@ def run_post():
     seen = load_seen()
     for it in pending:
         text_to_translate = it.get("body") or it["title"]
-        trans = translate(text_to_translate)
+        trans = it.get("trans") or translate(text_to_translate)
         png = render_news(it, trans)
-        bot.send_photo(png, build_caption(it, trans))
+        send_news_photo(png, build_caption(it, trans))
         seen.append(it["id"])
         save_seen(seen)
-        print("Posted:", text_to_translate[:80])
+        print("Posted to @Hossein_sfx2:", text_to_translate[:80])
     return 0
 
 
