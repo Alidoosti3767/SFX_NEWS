@@ -3,7 +3,7 @@
 Forex Factory news watcher: new red/orange stories from Hot Stories & News
 (follows full story link + extracts trader-relevant summary, strictly no comments or site modals)
 -> Persian translation + term fixes + smart truncation + Market impact analysis
--> SFX theme image -> Telegram (@Hossein_sfx2 only) with channel footer tags.
+-> SFX theme image -> Telegram (@Hossein_sfx2) with channel footer tag.
 """
 import io
 import json
@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 import requests
 from PIL import Image, ImageDraw
 
-import bot  # reuses fonts, background path, impact colors and BOT_TOKEN
+import bot  # reuses fonts, background path, impact colors and the Telegram sender
 
 HERE = bot.HERE
 SEEN_PATH = os.path.join(HERE, "seen.json")
@@ -42,7 +42,7 @@ HEADERS = {
 FA_LABEL = {"High": "اهمیت بالا", "Medium": "اهمیت متوسط"}
 EMOJI = {"High": "🔴", "Medium": "🟠"}
 
-# فوتر ثابت پایین پست‌های اخبار فوری
+# فوتر ثابت پایین تمام پست‌ها
 FOOTER_TAGS = "\n\n🆔 @Hossein_sfx2"
 
 BANNED_PHRASES = [
@@ -73,16 +73,6 @@ TRADER_KEYWORDS = [
     "euro", "eur", "pound", "gbp", "yen", "jpy", "gold", "oil", "tariff", "sanction",
     "conflict", "war", "recession", "outlook", "forecast", "target", "decision",
 ]
-
-
-def send_news_photo(png, caption):
-    r = requests.post(
-        f"https://api.telegram.org/bot{bot.BOT_TOKEN}/sendPhoto",
-        data={"chat_id": NEWS_CHAT_ID, "caption": caption},
-        files={"photo": ("news.png", png, "image/png")},
-        timeout=60,
-    )
-    r.raise_for_status()
 
 
 def fix_persian_terms(text: str) -> str:
@@ -442,14 +432,28 @@ def translate(text):
             raw_trans = r.json()["content"][0]["text"].strip().strip('"')
         except Exception as e:
             print("Claude translation failed:", e)
+
     if not raw_trans:
         try:
-            from deep_translator import GoogleTranslator
-            res = GoogleTranslator(source="en", target="fa").translate(text[:900]).strip()
-            if res:
-                raw_trans = res
+            r = requests.get(
+                "https://translate.googleapis.com/translate_a/single",
+                params={
+                    "client": "gtx",
+                    "sl": "en",
+                    "tl": "fa",
+                    "dt": "t",
+                    "q": text[:900],
+                },
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0"},
+                timeout=15,
+            )
+            r.raise_for_status()
+            data = r.json()
+            if data and isinstance(data[0], list):
+                raw_trans = "".join(part[0] for part in data[0] if part and part[0]).strip()
         except Exception as e:
-            print("Google translation failed:", e)
+            print("Google GTX translation failed:", e)
+
     if not raw_trans:
         try:
             r = requests.get(
@@ -645,6 +649,15 @@ def build_caption(item, trans):
     return body_caption + FOOTER_TAGS
 
 
+def send_to_news_channel(png, caption):
+    prev_chat = bot.CHAT_ID
+    try:
+        bot.CHAT_ID = NEWS_CHAT_ID
+        bot.send_photo(png, caption)
+    finally:
+        bot.CHAT_ID = prev_chat
+
+
 # ------------------------------------------------------------ modes
 def run_probe():
     items = fetch_items()
@@ -698,12 +711,12 @@ def run_post():
     seen = load_seen()
     for it in pending:
         text_to_translate = it.get("body") or it["title"]
-        trans = it.get("trans") or translate(text_to_translate)
+        trans = translate(text_to_translate)
         png = render_news(it, trans)
-        send_news_photo(png, build_caption(it, trans))
+        send_to_news_channel(png, build_caption(it, trans))
         seen.append(it["id"])
         save_seen(seen)
-        print("Posted to @Hossein_sfx2:", text_to_translate[:80])
+        print("Posted to", NEWS_CHAT_ID, ":", text_to_translate[:80])
     return 0
 
 
