@@ -65,68 +65,91 @@ def classify(raw_html_or_text: str) -> str:
     return "Low"
 
 
-def _fetch_with_playwright(url: str) -> str:
-    """Bypass Cloudflare 403 using system Chrome/Edge on Windows or Playwright Chromium on Linux."""
+def _fetch_with_local_browser(url: str) -> str:
+    """Bypass Cloudflare 403 using installed Chrome/Edge on Windows with visible window & strict timeouts."""
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
         subprocess.run([sys.executable, "-m", "pip", "install", "playwright"], check=False)
         from playwright.sync_api import sync_playwright
 
-    launch_args = [
-        "--disable-blink-features=AutomationControlled",
-        "--no-sandbox",
-        "--disable-dev-shm-usage",
-    ]
+    is_windows = os.name == "nt"
+    channels = ["chrome", "msedge", None] if is_windows else [None, "chrome"]
+    last_err = None
 
     with sync_playwright() as p:
-        browser = None
-        last_err = None
-        # Try installed Windows browsers first so no restricted CDN download is needed
-        for ch in ("chrome", "msedge", None):
+        for ch in channels:
+            browser = None
             try:
-                kw = {"headless": True, "args": launch_args}
+                label = ch or "chromium"
+                print(f"Opening {label} browser...", flush=True)
+                launch_kwargs = {
+                    "headless": not is_windows,
+                    "timeout": 20000,
+                    "args": [
+                        "--disable-blink-features=AutomationControlled",
+                        "--no-sandbox",
+                        "--disable-dev-shm-usage",
+                        "--window-position=100,100",
+                        "--window-size=1100,720",
+                    ],
+                }
                 if ch:
-                    kw["channel"] = ch
-                browser = p.chromium.launch(**kw)
-                break
+                    launch_kwargs["channel"] = ch
+
+                browser = p.chromium.launch(**launch_kwargs)
+                context = browser.new_context(
+                    viewport={"width": 1080, "height": 680},
+                    locale="en-US",
+                )
+                page = context.new_page()
+                page.add_init_script(
+                    "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
+                )
+                print(f"Loading {url} ...", flush=True)
+                page.goto(url, wait_until="domcontentloaded", timeout=30000)
+
+                for _ in range(15):
+                    html = page.content()
+                    if (
+                        "Just a moment..." not in html
+                        and "cf-browser-verification" not in html
+                        and ("/news/" in html or "calendar__row" in html)
+                    ):
+                        break
+                    page.wait_for_timeout(1000)
+
+                html = page.content()
+                print("Page loaded successfully.", flush=True)
+                browser.close()
+                return html
             except Exception as e:
                 last_err = e
+                print(f"Browser ({ch or 'chromium'}) error: {e}", flush=True)
+                if browser:
+                    try:
+                        browser.close()
+                    except Exception:
+                        pass
 
-        if browser is None:
-            raise RuntimeError(f"Could not launch Chrome, Edge, or Chromium: {last_err}")
-
-        try:
-            context = browser.new_context(
-                user_agent=HEADERS["User-Agent"],
-                viewport={"width": 1366, "height": 768},
-                locale="en-US",
-            )
-            page = context.new_page()
-            page.add_init_script(
-                "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
-            )
-            page.goto(url, wait_until="domcontentloaded", timeout=45000)
-            try:
-                page.wait_for_selector("a[href*='/news/'], .flexposts__item, tr.calendar__row", timeout=12000)
-            except Exception:
-                page.wait_for_timeout(4000)
-            return page.content()
-        finally:
-            browser.close()
+    raise RuntimeError(f"Could not open page with local browser: {last_err}")
 
 
 def fetch_html(url: str) -> str:
-    """Fetch HTML with requests first, falling back to local browser on 403/Cloudflare block."""
+    """Fetch HTML with requests first, falling back to local Chrome/Edge on 403/Cloudflare block."""
     try:
-        r = requests.get(url, headers=HEADERS, timeout=25)
-        if r.status_code == 200 and "Just a moment..." not in r.text and "cf-browser-verification" not in r.text:
+        r = requests.get(url, headers=HEADERS, timeout=20)
+        if (
+            r.status_code == 200
+            and "Just a moment..." not in r.text
+            and "cf-browser-verification" not in r.text
+        ):
             return r.text
-        print(f"Direct HTTP {r.status_code} for {url}; switching to local browser mode...")
+        print(f"Direct HTTP {r.status_code} for {url}; switching to local browser mode...", flush=True)
     except Exception as e:
-        print(f"Direct request failed ({e}); switching to local browser mode...")
+        print(f"Direct request failed ({e}); switching to local browser mode...", flush=True)
 
-    return _fetch_with_playwright(url)
+    return _fetch_with_local_browser(url)
 
 
 def fix_persian_terms(text: str) -> str:
@@ -283,15 +306,14 @@ def _fetch_news_rss() -> list:
 
 def fetch_hot_news() -> list:
     """Fetch red/orange hot stories from Forex Factory."""
+    html = fetch_html(NEWS_URL)
+    items = _parse_news_html(html)
+    if items:
+        return items
     try:
-        html = fetch_html(NEWS_URL)
-        items = _parse_news_html(html)
-        if items:
-            return items
-    except Exception as e:
-        print("HTML news fetch failed, trying XML feed:", e)
-
-    return _fetch_news_rss()
+        return _fetch_news_rss()
+    except Exception:
+        return []
 
 
 def run_check() -> int:
@@ -303,7 +325,7 @@ def run_check() -> int:
     with open(PENDING_PATH, "w", encoding="utf-8") as f:
         json.dump(pending, f, ensure_ascii=False, indent=2)
 
-    print(f"Hot news checked: {len(items)} red/orange found, {len(pending)} new.")
+    print(f"Hot news checked: {len(items)} red/orange found, {len(pending)} new.", flush=True)
     set_output("new", "true" if pending else "false")
     return 0
 
@@ -337,7 +359,6 @@ def render_news(item: dict, translated_title: str = "") -> bytes:
                   (bg.width - W) // 2 + W, (bg.height - H) // 2 + H))
     img = bg.convert("RGBA")
 
-    # Top scrim only so bottom SFX logo remains clean
     scrim = Image.new("RGBA", img.size, (0, 0, 0, 0))
     sd = ImageDraw.Draw(scrim)
     fade_end = 760
