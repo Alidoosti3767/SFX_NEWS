@@ -62,7 +62,6 @@ def classify(raw_html_or_text: str) -> str:
         return "Medium"
     if any(k in s for k in ("impact-yel", "impact-yellow", "low impact", "impact-gra", "non-economic")):
         return "Low"
-    # Fallback for simple text labels in calendar/feed
     if re.search(r"\bhigh\b", s):
         return "High"
     if re.search(r"\bmedium\b|\borange\b", s):
@@ -269,7 +268,6 @@ def _parse_news_html(html: str) -> list:
         if not href or not title or len(title) < 12:
             continue
 
-        # Strict check: ONLY Red (High) or Orange (Medium) impact icon
         impact_el = box.select_one("[class*='impact']")
         if not impact_el:
             continue
@@ -279,7 +277,6 @@ def _parse_news_html(html: str) -> list:
         elif "impact-ora" in impact_html or "ff-impact-ora" in impact_html or "impact-orange" in impact_html:
             impact = "Medium"
         else:
-            # Skip Yellow (Low) and Gray (Non-Economic) stories completely
             continue
 
         full_url = href if href.startswith("http") else f"https://www.forexfactory.com{href}"
@@ -309,13 +306,14 @@ def _parse_news_html(html: str) -> list:
 
 
 def _build_news_url(target_date: str = "") -> str:
-    """Build Forex Factory news URL for main page or specific YYYY-MM-DD date."""
+    """Build Forex Factory news URL, optionally scoped to YYYY-MM-DD (e.g. ?day=dec9.2026)."""
+    target_date = (target_date or "").strip()
     if not target_date:
         return NEWS_URL
     try:
-        dt = datetime.strptime(target_date.strip(), "%Y-%m-%d")
-        ff_day = f"{dt.strftime('%b').lower()}{dt.day}.{dt.year}"
-        return f"{NEWS_URL}?day={ff_day}"
+        dt = datetime.strptime(target_date, "%Y-%m-%d")
+        day_slug = f"{dt.strftime('%b').lower()}{dt.day}.{dt.year}"
+        return f"{NEWS_URL}?day={day_slug}"
     except ValueError:
         return NEWS_URL
 
@@ -327,10 +325,10 @@ def fetch_hot_news(target_date: str = "") -> list:
     return _parse_news_html(html)
 
 
-def run_check(target_date: str = "", force: bool = False) -> int:
-    """Find Red/Orange news stories (for today or target_date) and write them to pending_news.json."""
+def run_check(target_date: str = "", allow_duplicates: bool = False) -> int:
+    """Find Red/Orange news stories and write them to pending_news.json."""
     items = fetch_hot_news(target_date=target_date)
-    if force or target_date:
+    if allow_duplicates:
         pending = items[:10]
     else:
         seen = set(load_seen())
@@ -339,7 +337,7 @@ def run_check(target_date: str = "", force: bool = False) -> int:
     with open(PENDING_PATH, "w", encoding="utf-8") as f:
         json.dump(pending, f, ensure_ascii=False, indent=2)
 
-    mode_label = f"date={target_date} (force)" if target_date else "latest"
+    mode_label = f"date={target_date} (duplicates allowed)" if target_date else "latest (no duplicates)"
     print(f"Hot news checked [{mode_label}]: {len(items)} red/orange found, {len(pending)} queued.")
     set_output("new", "true" if pending else "false")
     return 0
@@ -405,7 +403,6 @@ def render_news(item: dict, translated_title: str = "") -> bytes:
                   (bg.width - W) // 2 + W, (bg.height - H) // 2 + H))
     img = bg.convert("RGBA")
 
-    # Dark readable backdrop only in upper section so bottom SFX logo stays 100% clear
     scrim = Image.new("RGBA", img.size, (0, 0, 0, 0))
     sd = ImageDraw.Draw(scrim)
     fade_end = 740
@@ -425,7 +422,6 @@ def render_news(item: dict, translated_title: str = "") -> bytes:
     badge_color = bot.IMPACTS.get(impact, bot.IMPACTS["High"])
     now = datetime.now(ZoneInfo(bot.TZ_NAME))
 
-    # Top header bar: Red/Orange circle + BREAKING NEWS • HIGH/MEDIUM IMPACT + Time/Date
     d.ellipse((pad, 36, pad + 20, 56), fill=badge_color)
     d.text((pad + 32, 46), f"BREAKING NEWS  •  {impact.upper()} IMPACT", font=f_hdr, fill="white", anchor="lm",
            stroke_width=2, stroke_fill=(0, 0, 0, 255))
@@ -513,5 +509,11 @@ def build_caption(item: dict, translated_title: str = "") -> str:
 
 if __name__ == "__main__":
     if "--check" in sys.argv:
-        sys.exit(run_check())
+        target_d = ""
+        allow_dup = False
+        for arg in sys.argv[1:]:
+            if arg.startswith("--date="):
+                target_d = arg.split("=", 1)[1].strip()
+                allow_dup = True
+        sys.exit(run_check(target_date=target_d, allow_duplicates=allow_dup))
     print("SFX News Bot ready (Red/Orange filter + Channel template + Footer tags).")
