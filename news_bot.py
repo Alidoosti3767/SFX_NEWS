@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """
 Forex Factory Hot News / Stories scraper, translator, image renderer & Telegram publisher.
+Strictly filters ONLY Red (High) and Orange (Medium) impact stories.
 Compatible with pc_agent.py, actuals_bot.py, news_relay.yml, and news_watch.yml.
 """
+import html as html_lib
 import io
 import json
 import os
 import re
 import subprocess
 import sys
-import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -24,7 +25,6 @@ PENDING_PATH = os.path.join(HERE, "pending_news.json")
 SEEN_PATH = os.path.join(HERE, "seen_news.json")
 
 NEWS_URL = "https://www.forexfactory.com/news"
-NEWS_FEED_URL = "https://nfs.faireconomy.media/ff_news_thisweek.xml"
 
 HEADERS = {
     "User-Agent": (
@@ -54,19 +54,24 @@ def set_output(name: str, value: str):
 
 
 def classify(raw_html_or_text: str) -> str:
-    """Detect High / Medium / Low impact from HTML classes, icons, or text."""
+    """Strictly detect Red (High) and Orange (Medium) impact only."""
     s = (raw_html_or_text or "").lower()
-    if any(k in s for k in ("impact-red", "high", "red")):
+    if any(k in s for k in ("impact-red", "high impact", "icon--ff-impact-red", "ff-impact-red")):
         return "High"
-    if any(k in s for k in ("impact-ora", "impact-orange", "medium", "orange", "ora")):
+    if any(k in s for k in ("impact-ora", "impact-orange", "medium impact", "icon--ff-impact-ora", "ff-impact-ora")):
         return "Medium"
-    if any(k in s for k in ("impact-yel", "impact-yellow", "low", "yellow", "yel")):
+    if any(k in s for k in ("impact-yel", "impact-yellow", "low impact", "impact-gra", "non-economic")):
         return "Low"
+    # Fallback for simple text labels in calendar/feed
+    if re.search(r"\bhigh\b", s):
+        return "High"
+    if re.search(r"\bmedium\b|\borange\b", s):
+        return "Medium"
     return "Low"
 
 
 def _fetch_with_local_browser(url: str) -> str:
-    """Bypass Cloudflare 403 using installed Chrome/Edge on Windows with visible window & strict timeouts."""
+    """Open installed Chrome or Edge on Windows to bypass Cloudflare without downloading browsers."""
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
@@ -81,88 +86,86 @@ def _fetch_with_local_browser(url: str) -> str:
         for ch in channels:
             browser = None
             try:
-                label = ch or "chromium"
-                print(f"Opening {label} browser...", flush=True)
+                label = ch or "bundled-chromium"
+                print(f"Opening {label} browser to load {url} ...")
                 launch_kwargs = {
-                    "headless": not is_windows,
-                    "timeout": 20000,
+                    "headless": False if is_windows else True,
                     "args": [
                         "--disable-blink-features=AutomationControlled",
                         "--no-sandbox",
                         "--disable-dev-shm-usage",
-                        "--window-position=100,100",
-                        "--window-size=1100,720",
                     ],
                 }
                 if ch:
                     launch_kwargs["channel"] = ch
-
                 browser = p.chromium.launch(**launch_kwargs)
                 context = browser.new_context(
-                    viewport={"width": 1080, "height": 680},
+                    user_agent=HEADERS["User-Agent"],
+                    viewport={"width": 1280, "height": 800},
                     locale="en-US",
                 )
                 page = context.new_page()
                 page.add_init_script(
                     "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
                 )
-                print(f"Loading {url} ...", flush=True)
-                page.goto(url, wait_until="domcontentloaded", timeout=30000)
-
-                for _ in range(15):
-                    html = page.content()
-                    if (
-                        "Just a moment..." not in html
-                        and "cf-browser-verification" not in html
-                        and ("/news/" in html or "calendar__row" in html)
-                    ):
-                        break
-                    page.wait_for_timeout(1000)
-
+                page.goto(url, wait_until="domcontentloaded", timeout=35000)
+                try:
+                    page.wait_for_selector(
+                        "a[href*='/news/'], .flexposts__item, tr.calendar__row",
+                        timeout=15000,
+                    )
+                except Exception:
+                    page.wait_for_timeout(4000)
                 html = page.content()
-                print("Page loaded successfully.", flush=True)
                 browser.close()
+                print("Page loaded successfully.")
                 return html
             except Exception as e:
                 last_err = e
-                print(f"Browser ({ch or 'chromium'}) error: {e}", flush=True)
                 if browser:
                     try:
                         browser.close()
                     except Exception:
                         pass
+                continue
 
     raise RuntimeError(f"Could not open page with local browser: {last_err}")
 
 
 def fetch_html(url: str) -> str:
-    """Fetch HTML with requests first, falling back to local Chrome/Edge on 403/Cloudflare block."""
+    """Fetch HTML directly first, falling back to local Chrome/Edge on Cloudflare block."""
     try:
         r = requests.get(url, headers=HEADERS, timeout=20)
-        if (
-            r.status_code == 200
-            and "Just a moment..." not in r.text
-            and "cf-browser-verification" not in r.text
-        ):
+        if r.status_code == 200 and "Just a moment..." not in r.text and "cf-browser-verification" not in r.text:
             return r.text
-        print(f"Direct HTTP {r.status_code} for {url}; switching to local browser mode...", flush=True)
+        print(f"Direct HTTP {r.status_code} for {url}; switching to local browser mode...")
     except Exception as e:
-        print(f"Direct request failed ({e}); switching to local browser mode...", flush=True)
+        print(f"Direct request failed ({e}); switching to local browser mode...")
 
     return _fetch_with_local_browser(url)
 
 
-def fix_persian_terms(text: str) -> str:
-    """Fix common machine-translation mistakes and remove extra English hashtags."""
+def clean_raw_english(text: str) -> str:
+    """Decode HTML entities like &amp; and remove extra English hashtags."""
     if not text:
         return ""
+    text = html_lib.unescape(text)
+    text = re.sub(r"#[A-Za-z0-9_]+", "", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
+
+
+def fix_persian_terms(text: str) -> str:
+    """Fix common machine-translation mistakes across the entire Persian text."""
+    if not text:
+        return ""
+    text = html_lib.unescape(text)
     replacements = {
         r"\bبسن\b": "بسنت",
         r"\bاسکات بسن\b": "اسکات بسنت",
-        r"\bجروم پاول\b": "جروم پاول",
-        r"\bکریستین لاگارد\b": "کریستین لاگارد",
-        r"\bکازوئو اوئدا\b": "کازوئو اوئدا",
         r"\bفدرال رزرو\b": "فدرال‌رزرو",
+        r"\bترامپ\b": "ترامپ",
+        r"\bپاول\b": "پاول",
     }
     for pattern, replacement in replacements.items():
         text = re.sub(pattern, replacement, text)
@@ -192,7 +195,7 @@ def smart_truncate(text: str, max_chars: int = 580) -> str:
 
 def translate(text: str) -> str:
     """Translate English text to Persian and apply custom Forex terminology fixes."""
-    text = (text or "").strip()
+    text = clean_raw_english(text)
     if not text:
         return ""
 
@@ -233,45 +236,71 @@ def save_seen(ids: list):
         json.dump(ids[-1000:], f, ensure_ascii=False, indent=2)
 
 
+def _extract_source_name(box) -> str:
+    """Extract source label like @MarketsCapApp or Reuters from story box."""
+    for sel in (".flexposts__source", ".flexposts__caption-source", "[class*='source']", ".flexposts__domain"):
+        el = box.select_one(sel)
+        if el:
+            txt = el.get_text(" ", strip=True)
+            txt = re.sub(r"^from\s+", "", txt, flags=re.I).strip()
+            if txt:
+                return txt
+    raw = box.get_text(" ", strip=True)
+    m = re.search(r"from\s+(@?[A-Za-z0-9_.-]+)", raw, flags=re.I)
+    return m.group(1) if m else ""
+
+
 def _parse_news_html(html: str) -> list:
-    """Extract High/Medium impact stories from Forex Factory /news HTML."""
+    """Strictly extract ONLY Red (High) and Orange (Medium) impact stories from Forex Factory /news."""
     soup = BeautifulSoup(html, "html.parser")
     items = []
     seen_ids = set()
 
-    containers = soup.select(".flexposts__item, li.flexposts__story, article, .news__item")
+    containers = soup.select(".flexposts__item, li.flexposts__story, .news__item")
     if not containers:
-        containers = [a.parent for a in soup.select("a[href*='/news/']") if a.parent]
+        containers = [a.find_parent(["li", "div", "article"]) for a in soup.select("a[href*='/news/']") if a.find_parent(["li", "div", "article"])]
 
     for box in containers:
         link = box.select_one("a[href*='/news/']")
         if not link:
             continue
         href = link.get("href", "").strip()
-        title = link.get_text(" ", strip=True)
+        title = clean_raw_english(link.get_text(" ", strip=True))
         if not href or not title or len(title) < 12:
             continue
 
+        # Strict check: ONLY Red (High) or Orange (Medium) impact icon
+        impact_el = box.select_one("[class*='impact']")
+        if not impact_el:
+            continue
+        impact_html = str(impact_el)
+        if "impact-red" in impact_html or "ff-impact-red" in impact_html:
+            impact = "High"
+        elif "impact-ora" in impact_html or "ff-impact-ora" in impact_html or "impact-orange" in impact_html:
+            impact = "Medium"
+        else:
+            # Skip Yellow (Low) and Gray (Non-Economic) stories completely
+            continue
+
         full_url = href if href.startswith("http") else f"https://www.forexfactory.com{href}"
-        item_id = href.split("/")[-1] or full_url
+        m_id = re.search(r"/news/(\d+)", href)
+        item_id = m_id.group(1) if m_id else (href.split("/")[-1] or full_url)
         if item_id in seen_ids:
             continue
         seen_ids.add(item_id)
 
-        impact_el = box.select_one("[class*='impact']")
-        impact = classify(str(impact_el) if impact_el else str(box))
-        if impact not in ("High", "Medium"):
-            continue
-
-        body_el = box.select_one(".flexposts__preview, .flexposts__caption, p")
-        summary = body_el.get_text(" ", strip=True) if body_el else ""
+        body_el = box.select_one(".flexposts__preview, .flexposts__story-preview, p")
+        summary = clean_raw_english(body_el.get_text(" ", strip=True)) if body_el else ""
         if summary == title:
             summary = ""
+
+        source_name = _extract_source_name(box)
 
         items.append({
             "id": item_id,
             "title": title,
             "summary": summary,
+            "source": source_name,
             "url": full_url,
             "impact": impact,
         })
@@ -279,45 +308,14 @@ def _parse_news_html(html: str) -> list:
     return items
 
 
-def _fetch_news_rss() -> list:
-    """Fallback XML feed for Forex Factory news if HTML scraping is unavailable."""
-    r = requests.get(NEWS_FEED_URL, headers=HEADERS, timeout=25)
-    r.raise_for_status()
-    soup = BeautifulSoup(r.text, "xml")
-    items = []
-    for it in soup.find_all("item"):
-        title = it.title.get_text(strip=True) if it.title else ""
-        link = it.link.get_text(strip=True) if it.link else ""
-        desc = BeautifulSoup(it.description.get_text() if it.description else "", "html.parser").get_text(" ", strip=True)
-        impact_tag = it.find("impact")
-        impact = classify(impact_tag.get_text(strip=True) if impact_tag else "High")
-        if not title or impact not in ("High", "Medium"):
-            continue
-        item_id = link.split("/")[-1] if link else title[:60]
-        items.append({
-            "id": item_id,
-            "title": title,
-            "summary": desc,
-            "url": link,
-            "impact": impact,
-        })
-    return items
-
-
 def fetch_hot_news() -> list:
-    """Fetch red/orange hot stories from Forex Factory."""
+    """Fetch ONLY Red (High) and Orange (Medium) hot stories from Forex Factory."""
     html = fetch_html(NEWS_URL)
-    items = _parse_news_html(html)
-    if items:
-        return items
-    try:
-        return _fetch_news_rss()
-    except Exception:
-        return []
+    return _parse_news_html(html)
 
 
 def run_check() -> int:
-    """Find new High/Medium news stories and write them to pending_news.json."""
+    """Find new Red/Orange news stories and write them to pending_news.json."""
     items = fetch_hot_news()
     seen = set(load_seen())
     pending = [it for it in items if it["id"] not in seen][:5]
@@ -325,7 +323,7 @@ def run_check() -> int:
     with open(PENDING_PATH, "w", encoding="utf-8") as f:
         json.dump(pending, f, ensure_ascii=False, indent=2)
 
-    print(f"Hot news checked: {len(items)} red/orange found, {len(pending)} new.", flush=True)
+    print(f"Hot news checked: {len(items)} red/orange found, {len(pending)} new.")
     set_output("new", "true" if pending else "false")
     return 0
 
@@ -347,10 +345,41 @@ def _wrap_text(draw, text: str, font, max_width: int, rtl: bool = False) -> list
     return lines
 
 
+def _build_market_analysis(text: str, impact: str) -> str:
+    """Generate structured market impact analysis block matching channel format."""
+    t = (text or "").lower()
+    if any(k in t for k in ("iran", "war", "military", "nuclear", "kinetic", "tariff", "sanction", "israel", "russia", "china", "geopolit")):
+        assets = "دلار آمریکا (USD) و طلا (XAUUSD)، بازار کریپتو و بیت‌کوین"
+        scenario = "جهت و سناریو: افزایش ریسک‌گریزی در بازارها؛ احتمال رشد دارایی‌های امن (طلا، دلار و فرانک) و افزایش نوسانات ناگهانی."
+    elif any(k in t for k in ("fed", "powell", "fomc", "rate", "inflation", "cpi", "pce", "treasury", "bessent", "yield")):
+        assets = "دلار آمریکا (USD)، طلا (XAUUSD) و شاخص‌های سهام آمریکا"
+        scenario = "جهت و سناریو: تاثیر مستقیم بر انتظارات نرخ بهره فدرال‌رزرو و بازده اوراق خزانه‌داری؛ افزایش نوسان در جفت‌ارزهای دلاری و طلا."
+    elif any(k in t for k in ("oil", "opec", "crude", "energy", "gas")):
+        assets = "نفت خام (WTI / Brent)، دلار کانادا (CAD) و شاخص‌های انرژی"
+        scenario = "جهت و سناریو: نوسان مستقیم در قیمت نفت و ارزهای وابسته به کالا."
+    elif any(k in t for k in ("ecb", "lagarde", "euro", "eurozone")):
+        assets = "یورو (EURUSD) و شاخص‌های سهام اروپا"
+        scenario = "جهت و سناریو: تغییر انتظارات سیاست پولی بانک مرکزی اروپا و افزایش نوسان در جفت‌ارزهای یورو."
+    elif any(k in t for k in ("boj", "ueda", "yen", "japan")):
+        assets = "ین ژاپن (USDJPY) و بازار آسیا"
+        scenario = "جهت و سناریو: واکنش سریع در جفت‌ارزهای ین ژاپن و جریان نقدینگی آسیا."
+    else:
+        assets = "دلار آمریکا (USD)، طلا (XAUUSD) و شاخص‌های کلیدی بازار"
+        scenario = "جهت و سناریو: افزایش حساسیت معامله‌گران به تیترهای خبری و احتمال نوسانات مقطعی در بازار."
+
+    vol = "بالا 🔴" if impact == "High" else "متوسط تا بالا 🟠"
+    return (
+        "📊 تحلیل و تاثیرات احتمالی بر بازار:\n"
+        f"• دارایی‌های درگیر: {assets}\n"
+        f"• {scenario}\n"
+        f"• میزان نوسان احتمالی: {vol}"
+    )
+
+
 def render_news(item: dict, translated_title: str = "") -> bytes:
-    """Render a 1080x1080 hot news card keeping the bottom SFX logo clear."""
+    """Render 1080x1080 hot news card matching channel layout with clear bottom SFX logo."""
     W = H = 1080
-    pad = 52
+    pad = 44
 
     bg = Image.open(bot.BG_PATH).convert("RGB")
     s = max(W / bg.width, H / bg.height)
@@ -359,41 +388,53 @@ def render_news(item: dict, translated_title: str = "") -> bytes:
                   (bg.width - W) // 2 + W, (bg.height - H) // 2 + H))
     img = bg.convert("RGBA")
 
+    # Dark readable backdrop only in upper section so bottom SFX logo stays 100% clear
     scrim = Image.new("RGBA", img.size, (0, 0, 0, 0))
     sd = ImageDraw.Draw(scrim)
-    fade_end = 760
+    fade_end = 740
     for yy in range(fade_end):
-        alpha = int(195 * (1 - yy / fade_end) ** 1.15)
+        alpha = int(205 * (1 - yy / fade_end) ** 1.1)
         sd.line((0, yy, W, yy), fill=(0, 0, 0, alpha))
     img = Image.alpha_composite(img, scrim)
     d = ImageDraw.Draw(img)
 
-    f_badge = bot.load_font(bot.BOLD_CANDIDATES, 24)
-    f_en = bot.load_font(bot.BOLD_CANDIDATES, 30)
-    f_fa = bot.load_font(bot.FONT_CANDIDATES, 28)
+    f_hdr = bot.load_font(bot.BOLD_CANDIDATES, 22)
+    f_time = bot.load_font(bot.FONT_CANDIDATES, 21)
+    f_en = bot.load_font(bot.BOLD_CANDIDATES, 25)
+    f_fa = bot.load_font(bot.BOLD_CANDIDATES, 24)
+    f_src = bot.load_font(bot.FONT_CANDIDATES, 20)
 
     impact = item.get("impact", "High")
     badge_color = bot.IMPACTS.get(impact, bot.IMPACTS["High"])
     now = datetime.now(ZoneInfo(bot.TZ_NAME))
 
-    d.rounded_rectangle((pad, 44, pad + 210, 88), radius=10, fill=badge_color)
-    d.text((pad + 105, 66), f"HOT NEWS • {impact.upper()}", font=f_badge, fill="white", anchor="mm")
-    d.text((W - pad, 66), now.strftime("%Y-%m-%d  •  %H:%M"), font=f_badge, fill=(220, 230, 245), anchor="rm")
+    # Top header bar: Red/Orange circle + BREAKING NEWS • HIGH/MEDIUM IMPACT + Time/Date
+    d.ellipse((pad, 36, pad + 20, 56), fill=badge_color)
+    d.text((pad + 32, 46), f"BREAKING NEWS  •  {impact.upper()} IMPACT", font=f_hdr, fill="white", anchor="lm",
+           stroke_width=2, stroke_fill=(0, 0, 0, 255))
+    d.text((W - pad, 46), now.strftime("%H:%M  •  %b %d"), font=f_time, fill=(225, 232, 245), anchor="rm",
+           stroke_width=2, stroke_fill=(0, 0, 0, 255))
+    d.line((pad, 74, W - pad, 74), fill=(255, 255, 255, 140), width=1)
 
     max_w = W - pad * 2
-    en_title = smart_truncate(item.get("title", ""), 580)
-    en_lines = _wrap_text(d, en_title, f_en, max_w, rtl=False)[:8]
+    en_raw = clean_raw_english(
+        f"{item.get('title', '')} {item.get('summary', '')}".strip()
+    )
+    en_text = smart_truncate(en_raw, 580)
+    en_lines = _wrap_text(d, en_text, f_en, max_w, rtl=False)[:8]
 
-    y = 125
+    y = 92
     for line in en_lines:
-        d.text((pad, y), line, font=f_en, fill="white", anchor="lt", stroke_width=2, stroke_fill=(0, 0, 0, 255))
-        y += 40
+        d.text((pad, y), line, font=f_en, fill="white", anchor="lt",
+               stroke_width=2, stroke_fill=(0, 0, 0, 255))
+        y += 33
 
-    fa_text = smart_truncate(fix_persian_terms(translated_title or translate(en_title)), 580)
+    fa_raw = translated_title or translate(en_text)
+    fa_text = smart_truncate(fix_persian_terms(fa_raw), 580)
     if fa_text:
-        y += 18
-        d.line((pad, y, W - pad, y), fill=(255, 255, 255, 110), width=2)
-        y += 22
+        y += 14
+        d.line((pad, y, W - pad, y), fill=(255, 255, 255, 110), width=1)
+        y += 16
         fa_lines = _wrap_text(d, fa_text, f_fa, max_w, rtl=True)[:9]
         for line in fa_lines:
             d.text(
@@ -407,7 +448,13 @@ def render_news(item: dict, translated_title: str = "") -> bytes:
                 stroke_width=2,
                 stroke_fill=(0, 0, 0, 255),
             )
-            y += 42
+            y += 35
+
+    src_name = item.get("source", "").strip()
+    if src_name:
+        y += 8
+        d.text((pad, y), f"Source: {src_name}", font=f_src, fill=(210, 220, 235), anchor="lt",
+               stroke_width=2, stroke_fill=(0, 0, 0, 255))
 
     out = io.BytesIO()
     img.convert("RGB").save(out, "PNG", optimize=True)
@@ -415,22 +462,39 @@ def render_news(item: dict, translated_title: str = "") -> bytes:
 
 
 def build_caption(item: dict, translated_title: str = "") -> str:
-    """Build Telegram caption with cleaned Persian/English text (<=580 chars) and channel footer tags."""
-    en_title = smart_truncate(item.get("title", ""), 580)
-    en_sum = smart_truncate(item.get("summary", ""), 580)
-    en_block = f"{en_title}\n{en_sum}".strip() if en_sum else en_title
-    en_block = smart_truncate(en_block, 580)
+    """Build Telegram caption matching the exact channel style with market analysis & footer tags."""
+    impact = item.get("impact", "High")
+    if impact == "High":
+        header = "🔴 خبر فوری فارکس (اهمیت بالا)"
+    else:
+        header = "🟠 خبر فوری فارکس (اهمیت متوسط)"
 
-    fa_raw = translated_title or translate(en_block)
-    fa_block = smart_truncate(fix_persian_terms(fa_raw), 580)
+    en_raw = clean_raw_english(f"{item.get('title', '')} {item.get('summary', '')}".strip())
+    en_text = smart_truncate(en_raw, 580)
 
-    icon = "🔴" if item.get("impact") == "High" else "🟠"
-    parts = [f"{icon} {fa_block}" if fa_block else icon, en_block]
-    body = "\n\n".join(p for p in parts if p)
-    return body + FOOTER_TAGS
+    fa_raw = translated_title or translate(en_text)
+    fa_text = smart_truncate(fix_persian_terms(fa_raw), 580)
+
+    analysis = _build_market_analysis(en_raw, impact)
+
+    parts = [header]
+    if fa_text:
+        parts.append(f"📰 {fa_text}")
+    parts.append(analysis)
+
+    src_name = item.get("source", "").strip()
+    if src_name:
+        parts.append(f"منبع: {src_name}")
+
+    url = item.get("url", "").strip()
+    if url:
+        parts.append(url)
+
+    caption = "\n\n".join(parts) + FOOTER_TAGS
+    return caption[:1024]
 
 
 if __name__ == "__main__":
     if "--check" in sys.argv:
         sys.exit(run_check())
-    print("SFX News Bot ready.")
+    print("SFX News Bot ready (Red/Orange filter + Channel template + Footer tags).")
