@@ -308,22 +308,39 @@ def _parse_news_html(html: str) -> list:
     return items
 
 
-def fetch_hot_news() -> list:
+def _build_news_url(target_date: str = "") -> str:
+    """Build Forex Factory news URL for main page or specific YYYY-MM-DD date."""
+    if not target_date:
+        return NEWS_URL
+    try:
+        dt = datetime.strptime(target_date.strip(), "%Y-%m-%d")
+        ff_day = f"{dt.strftime('%b').lower()}{dt.day}.{dt.year}"
+        return f"{NEWS_URL}?day={ff_day}"
+    except ValueError:
+        return NEWS_URL
+
+
+def fetch_hot_news(target_date: str = "") -> list:
     """Fetch ONLY Red (High) and Orange (Medium) hot stories from Forex Factory."""
-    html = fetch_html(NEWS_URL)
+    url = _build_news_url(target_date)
+    html = fetch_html(url)
     return _parse_news_html(html)
 
 
-def run_check() -> int:
-    """Find new Red/Orange news stories and write them to pending_news.json."""
-    items = fetch_hot_news()
-    seen = set(load_seen())
-    pending = [it for it in items if it["id"] not in seen][:5]
+def run_check(target_date: str = "", force: bool = False) -> int:
+    """Find Red/Orange news stories (for today or target_date) and write them to pending_news.json."""
+    items = fetch_hot_news(target_date=target_date)
+    if force or target_date:
+        pending = items[:10]
+    else:
+        seen = set(load_seen())
+        pending = [it for it in items if it["id"] not in seen][:5]
 
     with open(PENDING_PATH, "w", encoding="utf-8") as f:
         json.dump(pending, f, ensure_ascii=False, indent=2)
 
-    print(f"Hot news checked: {len(items)} red/orange found, {len(pending)} new.")
+    mode_label = f"date={target_date} (force)" if target_date else "latest"
+    print(f"Hot news checked [{mode_label}]: {len(items)} red/orange found, {len(pending)} queued.")
     set_output("new", "true" if pending else "false")
     return 0
 
