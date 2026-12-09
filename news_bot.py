@@ -43,7 +43,7 @@ FA_LABEL = {"High": "اهمیت بالا", "Medium": "اهمیت متوسط"}
 EMOJI = {"High": "🔴", "Medium": "🟠"}
 
 # فوتر ثابت پایین تمام پست‌ها
-FOOTER_TAGS = "\n\n🆔 @Hossein_sfx2"
+FOOTER_TAGS = "\n\n🆔 @Signal_sfx\n🆔 @Hossein_sfx2"
 
 BANNED_PHRASES = [
     "site moderators",
@@ -517,7 +517,8 @@ def analyze_market_impact(text, impact):
     return (
         f"📊 تحلیل و تاثیرات احتمالی بر بازار:\n"
         f"• دارایی‌های درگیر: {asset_str}\n"
-        f"• جهت و سناریو: {effect}\n"
+        f"• جهت و سناریو: {effect}
+"
         f"• میزان نوسان احتمالی: {vol}"
     )
 
