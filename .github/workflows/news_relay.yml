@@ -17,11 +17,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
       - name: Install dependencies
-        run: pip install -r requirements.txt deep-translator
-      - name: Translate, render and send to both channels
+        run: pip install -r requirements.txt
+      - name: Install fonts and text shaping
+        run: sudo apt-get update && sudo apt-get install -y libraqm0 fonts-dejavu-core
+      - name: Translate, render and send to channel
         env:
-          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          TZ_NAME: Asia/Tehran
           NEWS_FILE: ${{ github.event.inputs.news_file }}
         run: |
           python3 - << 'EOF'
@@ -34,13 +39,14 @@ jobs:
 
           channels = ["@Hossein_sfx2"]
           for it in pending:
-              trans = nb.translate(it["title"])
+              text_en = it.get("body") or it["title"]
+              trans = it.get("trans") or nb.translate(text_en)
               png = nb.render_news(it, trans)
               cap = nb.build_caption(it, trans)
               for ch in channels:
                   bot.CHAT_ID = ch
                   bot.send_photo(png, cap)
-                  print("Sent to", ch, ":", it["title"])
+                  print("Sent to", ch, ":", text_en[:80])
           EOF
       - name: Cleanup relay file
         run: |
