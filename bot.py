@@ -21,7 +21,12 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import requests
-from PIL import Image, ImageDraw, ImageEnhance, ImageFont
+from PIL import Image, ImageDraw, ImageFont
+
+try:
+    from deep_translator import GoogleTranslator
+except ImportError:
+    GoogleTranslator = None
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "8999597230:AAGA3kpPitse-28kuWWTwlPW-9yLL0zkQ2Q")
 CHAT_ID = os.getenv("CHAT_ID", "@signal_sfx")
@@ -98,7 +103,7 @@ def sample_events(day):
     mk = lambda h, m: datetime(day.year, day.month, day.day, h, m, tzinfo=tz)
     return [
         {"dt": mk(14, 30), "title": "Core PCE Price Index m/m", "impact": "High", "forecast": "0.2%", "previous": "0.3%"},
-        {"dt": mk(14, 30), "title": "Unemployment Claims", "impact": "Medium", "forecast": "225K", "previous": "218K"},
+        {"dt": mk(14, 30), "title": "FOMC Economic Projections", "impact": "High", "forecast": "", "previous": ""},
         {"dt": mk(16, 0), "title": "ISM Services PMI", "impact": "Medium", "forecast": "54.6", "previous": "54.5"},
         {"dt": mk(16, 0), "title": "Fed Chair Powell Speaks", "impact": "High", "forecast": "", "previous": ""},
     ]
@@ -109,7 +114,7 @@ def sample_events(day):
 # key = event title in lowercase (exactly as Forex Factory writes it).
 MEANINGS = {
     "fomc economic projections": "پیش‌بینی‌های اقتصادی فدرال‌رزرو",
-   "core pce price index m/m": "شاخص تورم PCE؛ معیار اصلی تورم فدرال‌رزرو",
+    "core pce price index m/m": "شاخص تورم PCE؛ معیار اصلی تورم فدرال‌رزرو",
     "pce price index y/y": "شاخص قیمت مخارج مصرفی (تورم سالانه)",
     "non-farm employment change": "تغییر اشتغال غیرکشاورزی (NFP)",
     "adp non-farm employment change": "تغییر اشتغال بخش خصوصی (ADP)",
@@ -160,6 +165,50 @@ KEYWORD_MEANINGS = [  # (substring, text) checked in order if no exact match
     ("claims", "آمار درخواست بیمه بیکاری"),
 ]
 
+_TRANSLATION_CACHE = {}
+
+
+def _auto_translate_event(title: str) -> str:
+    """Automatically translate unknown event titles to Persian using online translators."""
+    clean_title = title.strip()
+    if not clean_title:
+        return ""
+    if clean_title in _TRANSLATION_CACHE:
+        return _TRANSLATION_CACHE[clean_title]
+
+    # Expand common calendar suffixes for cleaner Persian output
+    prep = (clean_title
+            .replace(" m/m", " (ماهانه)")
+            .replace(" q/q", " (فصلی)")
+            .replace(" y/y", " (سالانه)"))
+
+    translated = ""
+    if GoogleTranslator is not None:
+        try:
+            res = GoogleTranslator(source="en", target="fa").translate(prep)
+            if res and res.strip():
+                translated = res.strip()
+        except Exception as e:
+            print(f"GoogleTranslator failed for '{title}': {e}")
+
+    if not translated:
+        try:
+            r = requests.get(
+                "https://api.mymemory.translated.net/get",
+                params={"q": prep[:450], "langpair": "en|fa"},
+                timeout=12,
+            ).json()
+            res = r.get("responseData", {}).get("translatedText", "").strip()
+            if res and "MYMEMORY WARNING" not in res.upper():
+                translated = res
+        except Exception as e:
+            print(f"MyMemory fallback failed for '{title}': {e}")
+
+    if translated:
+        translated = translated.replace("فدرال رزرو", "فدرال‌رزرو")
+        _TRANSLATION_CACHE[clean_title] = translated
+    return translated
+
 
 def meaning_for(title):
     t = title.strip().lower()
@@ -168,7 +217,7 @@ def meaning_for(title):
     for key, text in KEYWORD_MEANINGS:
         if key in t:
             return text
-    return ""
+    return _auto_translate_event(title)
 
 
 # ---------------------------------------------------------------- render
