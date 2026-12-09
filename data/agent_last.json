@@ -1,1 +1,1 @@
-{"command": "1796849417975|news_date|2026-12-09|1", "status": "error", "count": 0, "message": "Page.goto: Timeout 45000ms exceeded.\nCall log:\n  - navigating to \"https://www.forexfactory.com/news\", waiting until \"domcontentloaded\"\n", "time": "2026-12-09T20:51:25.277044+00:00"}
+{"command": "1796849572865|news_date|2026-12-09|1", "status": "sent", "count": 1, "message": "1 خبر آخر قرمز/نارنجی (تاریخ 2026-12-09) ترجمه و برای انتشار ارسال شد!", "time": "2026-12-09T20:53:46.409551+00:00"}
