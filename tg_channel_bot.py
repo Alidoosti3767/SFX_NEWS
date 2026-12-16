@@ -3,8 +3,9 @@
 Runs on GitHub Actions every 30 minutes:
 - Scrapes @UtoFx via t.me/s/UtoFx preserving Telegram HTML formatting (<blockquote>, <b>, <i>, etc.)
 - Cleans source @mentions, links, and replaces brand names with اس اف ایکس
-- Masks bottom/detected watermark/ID on photos via EasyOCR and stamps a custom SFX logo badge
-- Posts new messages to @Hossein_sfx2 with inline glass join buttons and saves state in seen_tg.json.
+- Uses EasyOCR + OpenCV Telea/Navier-Stokes Inpainting to completely erase UtoFx, t.me/UtoFx,
+  and UtoTimes.com with zero trace, then stamps a clean SFX badge in the top-left corner
+- Posts new messages to @Hossein_sfx2 with topic-aware inline glass join buttons.
 """
 import html
 import io
@@ -25,16 +26,28 @@ TARGET_CHAT_ID = "@Hossein_sfx2"
 FOOTER_TAGS = "\n\n🆔 @Signal_sfx\n🆔 @Hossein_sfx2"
 COVER_RATIO = 0.14
 
-REPLY_MARKUP = json.dumps({
-    "inline_keyboard": [
-        [
-            {"text": "🚀سیگنال رایگان | ترید فارکس🚀", "url": "https://t.me/Signal_sfx"},
-        ],
-        [
-            {"text": "⚡ اخبار فوری فارکس و کریپتو (SFX)", "url": "https://t.me/Hossein_sfx2"},
-        ],
-    ]
-}, ensure_ascii=False)
+def build_smart_reply_markup(html_text: str) -> str:
+    """انتخاب هوشمند دکمه شیشه‌ای بر اساس موضوع خبر برای بالاترین نرخ کلیک و عضوگیری"""
+    txt = html_text.lower()
+    if any(w in txt for w in ("طلا", "انس", "xau", "gold")):
+        btn2_text = "🟡 سیگنال و تحلیل لحظه‌ای انس طلا (SFX)"
+    elif any(w in txt for w in ("بیت‌کوین", "بیت کوین", "کریپتو", "ارز دیجیتال", "اتریوم", "btc")):
+        btn2_text = "₿ تحلیل فوری بیت‌کوین و آلت‌کوین‌ها (SFX)"
+    elif any(w in txt for w in ("جنگ", "حمله", "فوری", "نفت", "ترامپ", "فدرال")):
+        btn2_text = "🚨 پوشش لحظه‌ای اخبار فوری و ژئوپلیتیک"
+    else:
+        btn2_text = "⚡ اخبار فوری فارکس و کریپتو (SFX)"
+
+    return json.dumps({
+        "inline_keyboard": [
+            [
+                {"text": "🚀سیگنال رایگان | ترید فارکس🚀", "url": "https://t.me/Signal_sfx"},
+            ],
+            [
+                {"text": btn2_text, "url": "https://t.me/Hossein_sfx2"},
+            ],
+        ]
+    }, ensure_ascii=False)
 
 HEADERS = {
     "User-Agent": (
@@ -58,12 +71,10 @@ def save_seen_tg(ids):
 def clean_message_text(raw_text: str) -> str:
     if not raw_text:
         return ""
-    # جایگزینی نام‌های برند کانال مبدا با نام فارسی اس اف ایکس
     text = raw_text.replace("یوتوکست", "اس اف ایکس")
     text = text.replace("یوتوفارکس", "اس اف ایکس")
     text = re.sub(r"\bUtoFx\b", "اس اف ایکس", text, flags=re.IGNORECASE)
 
-    # حذف آیدی‌ها و لینک‌های کانال مبدا
     text = re.sub(r"@[A-Za-z0-9_]{3,}", "", text)
     text = re.sub(r"https?://(?:t\.me|telegram\.me)/\S+", "", text)
     return text
@@ -95,9 +106,9 @@ def element_to_tg_html(node) -> str:
         return f"<u>{children_html}</u>" if children_html.strip() else children_html
     if name in ("s", "strike", "del"):
         return f"<s>{children_html}</s>" if children_html.strip() else children_html
-    if name == "code":
+    if name in ("code"):
         return f"<code>{children_html}</code>" if children_html.strip() else children_html
-    if name == "pre":
+    if name in ("pre"):
         return f"<pre>{children_html}</pre>" if children_html.strip() else children_html
     if name == "blockquote":
         inner = children_html.strip()
@@ -140,61 +151,54 @@ def _get_ocr_reader():
 
 def apply_sfx_logo_and_mask(image_bytes: bytes) -> bytes:
     """
-    1. اسکن کل تصویر با هوش مصنوعی (OCR) در هر ابعادی برای یافتن و حذف خودکار:
-       UtoFx, t.me/UtoFx, UtoTimes.com
-    2. محو کردن لوگوی UtoFX در گوشه بالا سمت چپ و درج لوگوی SFX با عرض پویا
+    حذف کاملاً نامرئی (Inpainting) تمام لوگوها و آیدی‌های UtoFx / UtoTimes با استفاده از OpenCV + EasyOCR
+    به‌طوری که انگار از ابتدا روی عکس وجود نداشته‌اند، و درج تمیز نشان SFX در گوشه بالا سمت چپ.
     """
+    import cv2
     import numpy as np
-    from PIL import ImageFilter
 
-    img = Image.open(io.BytesIO(image_bytes)).convert("RGBA")
-    W, H = img.size
+    pil_rgb = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+    W, H = pil_rgb.size
+    cv_bgr = cv2.cvtColor(np.array(pil_rgb), cv2.COLOR_RGB2BGR)
 
-    # --- 1. اسکن کل تصویر با OCR برای پیدا کردن مختصات دقیق نوشته‌های UtoFx / UtoTimes ---
+    # ماسک سفید روی نواحی مشکی برای بازسازی (Inpainting) با الگوریتم OpenCV
+    inpaint_mask = np.zeros((H, W), dtype=np.uint8)
+
+    # 1. ماسک کردن ناحیه لوگوی UtoFX در گوشه بالا سمت چپ (شامل آیکون صاعقه و متن UtoFX)
+    tl_w = int(W * 0.23)
+    tl_h = int(H * 0.12)
+    cv2.rectangle(inpaint_mask, (0, 0), (tl_w, tl_h), 255, thickness=-1)
+
+    # 2. اسکن کل تصویر با EasyOCR برای یافتن مختصات دقیق t.me/UtoFx و UtoTimes.com
     try:
         reader = _get_ocr_reader()
-        np_img = np.array(img.convert("RGB"))
-        detections = reader.readtext(np_img)
+        detections = reader.readtext(np.array(pil_rgb))
+        target_keywords = ("utofx", "utotimes", "t.me/", "tme/", "t.me")
 
-        target_keywords = ("utofx", "utotimes", "t.me/", "tme/")
         for bbox, detected_text, conf in detections:
             clean_det = detected_text.lower().replace(" ", "")
             if any(kw in clean_det for kw in target_keywords):
                 xs = [pt[0] for pt in bbox]
                 ys = [pt[1] for pt in bbox]
-                pad_x = max(14, int((max(xs) - min(xs)) * 0.18))
-                pad_y = max(8, int((max(ys) - min(ys)) * 0.35))
+                # حاشیه کافی برای پوشش کامل کادر زرد اطراف t.me/UtoFx
+                pad_x = max(18, int((max(xs) - min(xs)) * 0.22))
+                pad_y = max(10, int((max(ys) - min(ys)) * 0.45))
 
                 x1 = max(0, int(min(xs)) - pad_x)
                 y1 = max(0, int(min(ys)) - pad_y)
-                x2 = min(W, int(max(xs)) + pad_x)
-                y2 = min(H, int(max(ys)) + pad_y)
-
-                sample_points = []
-                for sx in range(x1, x2, max(1, (x2 - x1) // 8)):
-                    if y1 - 4 >= 0:
-                        sample_points.append(img.getpixel((sx, y1 - 4))[:3])
-                    if y2 + 4 < H:
-                        sample_points.append(img.getpixel((sx, y2 + 4))[:3])
-
-                if sample_points:
-                    avg_r = int(sum(p[0] for p in sample_points) / len(sample_points))
-                    avg_g = int(sum(p[1] for p in sample_points) / len(sample_points))
-                    avg_b = int(sum(p[2] for p in sample_points) / len(sample_points))
-                else:
-                    avg_r, avg_g, avg_b = (18, 30, 52)
-
-                d_mask = ImageDraw.Draw(img)
-                d_mask.rounded_rectangle((x1, y1, x2, y2), radius=6, fill=(avg_r, avg_g, avg_b, 255))
-                blur_region = img.crop((max(0, x1 - 3), max(0, y1 - 3), min(W, x2 + 3), min(H, y2 + 3)))
-                blur_region = blur_region.filter(ImageFilter.GaussianBlur(radius=1.5))
-                img.paste(blur_region, (max(0, x1 - 3), max(0, y1 - 3)))
+                x2 = min(W - 1, int(max(xs)) + pad_x)
+                y2 = min(H - 1, int(max(ys)) + pad_y)
+                cv2.rectangle(inpaint_mask, (x1, y1), (x2, y2), 255, thickness=-1)
     except Exception as ocr_err:
         print(f"[tg_channel_bot] OCR scan warning: {ocr_err}")
 
-    # --- 2. محاسبه دقیق ابعاد لوگو و فونت‌ها بر اساس عرض واقعی متن ---
+    # بازسازی هوشمند و بدون درزِ تصویر با الگوریتم Telea (بدون هیچ لکه یا سایه اضافی)
+    cleaned_bgr = cv2.inpaint(cv_bgr, inpaint_mask, inpaintRadius=7, flags=cv2.INPAINT_TELEA)
+    img = Image.fromarray(cv2.cvtColor(cleaned_bgr, cv2.COLOR_BGR2RGB)).convert("RGBA")
+
+    # --- 3. محاسبه ابعاد دقیق کپسول لوگو SFX و رسم تمیز آن در گوشه بالا سمت چپ ---
     margin = max(14, int(W * 0.022))
-    badge_h = max(36, int(H * 0.062))
+    badge_h = max(36, int(H * 0.060))
     circle_pad = max(4, badge_h // 10)
     c_size = badge_h - 2 * circle_pad
 
@@ -213,25 +217,7 @@ def apply_sfx_logo_and_mask(image_bytes: bytes) -> bytes:
 
     badge_w = int(circle_pad + c_size + gap_icon_sfx + sfx_w + gap_sfx_sep + 2 + gap_sep_sub + sub_w + right_pad)
 
-    # --- 3. محو کردن لوگوی UtoFX در گوشه بالا سمت چپ ---
-    logo_box_w = max(int(W * 0.28), badge_w + margin * 2)
-    logo_box_h = max(int(H * 0.14), badge_h + margin * 2)
-    tl_crop = img.crop((0, 0, logo_box_w, logo_box_h)).filter(ImageFilter.GaussianBlur(radius=18))
-    img.paste(tl_crop, (0, 0))
-
-    overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    od = ImageDraw.Draw(overlay)
-    for y in range(int(logo_box_h * 1.15)):
-        alpha_y = max(0.0, 1.0 - (y / (logo_box_h * 1.15)))
-        for x in range(int(logo_box_w * 1.15)):
-            alpha_x = max(0.0, 1.0 - (x / (logo_box_w * 1.15)))
-            alpha = int(215 * (alpha_x * alpha_y) ** 0.85)
-            if alpha > 0:
-                od.point((x, y), fill=(12, 17, 28, alpha))
-    img = Image.alpha_composite(img, overlay)
     d = ImageDraw.Draw(img)
-
-    # --- 4. رسم کپسول لوگو با عرض محاسبه‌شده دقیق ---
     bx1, by1 = margin, margin
     bx2, by2 = bx1 + badge_w, by1 + badge_h
     radius = badge_h // 2
@@ -239,7 +225,7 @@ def apply_sfx_logo_and_mask(image_bytes: bytes) -> bytes:
     d.rounded_rectangle(
         (bx1, by1, bx2, by2),
         radius=radius,
-        fill=(18, 24, 38, 245),
+        fill=(18, 24, 38, 242),
         outline=(245, 185, 65, 255),
         width=max(2, badge_h // 18),
     )
@@ -275,21 +261,17 @@ def fetch_channel_posts(channel: str):
     soup = BeautifulSoup(r.text, "html.parser")
 
     posts = []
-    # انتخاب دقیق خودِ حباب‌های پیام (نه لایه‌های بیرونی که ممکن است چند پیام را با هم ترکیب کنند)
     for msg_div in soup.select(".tgme_widget_message[data-post]"):
         post_id = msg_div.get("data-post", "").strip()
         if not post_id:
             continue
 
-        # حذف بخش ریپلای از داخل این پیام تا عکس یا متنِ پیام ریپلای‌شده اشتباهی خوانده نشود
         for reply_block in msg_div.select(".tgme_widget_message_reply"):
             reply_block.decompose()
 
-        # استخراج متن با حفظ فرمت‌بندی HTML (Blockquote, Bold, Italic)
         text_el = msg_div.select_one(".tgme_widget_message_text")
         formatted_html = format_message_html(text_el)
 
-        # استخراج عکس متعلق به همین پیام (فقط اولین عکس مستقیمِ خود همین پیام)
         photo_url = None
         photo_el = msg_div.select_one("a.tgme_widget_message_photo_wrap")
         if photo_el and photo_el.get("style"):
@@ -307,7 +289,7 @@ def fetch_channel_posts(channel: str):
         })
     return posts
 
-def send_text_message(html_body: str):
+def send_text_message(html_body: str, reply_markup: str):
     base_url = "https://api." + "telegram.org/bot"
     r = requests.post(
         f"{base_url}{bot.BOT_TOKEN}/sendMessage",
@@ -315,14 +297,14 @@ def send_text_message(html_body: str):
             "chat_id": TARGET_CHAT_ID,
             "text": html_body,
             "parse_mode": "HTML",
-            "reply_markup": REPLY_MARKUP,
+            "reply_markup": reply_markup,
             "disable_web_page_preview": True,
         },
         timeout=30,
     )
     r.raise_for_status()
 
-def send_rebranded_photo(photo_url: str, caption_html: str):
+def send_rebranded_photo(photo_url: str, caption_html: str, reply_markup: str):
     raw_img = requests.get(photo_url, headers=HEADERS, timeout=30).content
     branded_png = apply_sfx_logo_and_mask(raw_img)
     base_url = "https://api." + "telegram.org/bot"
@@ -332,7 +314,7 @@ def send_rebranded_photo(photo_url: str, caption_html: str):
             "chat_id": TARGET_CHAT_ID,
             "caption": caption_html,
             "parse_mode": "HTML",
-            "reply_markup": REPLY_MARKUP,
+            "reply_markup": reply_markup,
         },
         files={"photo": ("news.png", branded_png, "image/png")},
         timeout=60,
@@ -360,22 +342,23 @@ def check_and_forward():
     sent_count = 0
     for p in new_posts:
         body_html = p["html"]
+        smart_markup = build_smart_reply_markup(body_html)
         footer_escaped = html.escape(FOOTER_TAGS, quote=False)
         if p["photo_url"]:
             max_len = 1024 - len(footer_escaped)
             caption = (safe_truncate_html(body_html, max_len) + footer_escaped) if body_html else footer_escaped.strip()
-            send_rebranded_photo(p["photo_url"], caption)
+            send_rebranded_photo(p["photo_url"], caption, smart_markup)
         else:
             if not body_html:
                 continue
             max_len = 4096 - len(footer_escaped)
             msg = safe_truncate_html(body_html, max_len) + footer_escaped
-            send_text_message(msg)
+            send_text_message(msg, smart_markup)
 
         seen.append(p["id"])
         save_seen_tg(seen)
         sent_count += 1
-        print(f"[tg_channel_bot] با فرمت HTML و لوگوی SFX ارسال شد: {p['id']}")
+        print(f"[tg_channel_bot] با بازسازی نامرئی تصویر و دکمه‌های هوشمند ارسال شد: {p['id']}")
 
     return sent_count
 
