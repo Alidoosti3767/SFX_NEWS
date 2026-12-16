@@ -41,15 +41,22 @@ def load_seen_tg():
 
 def save_seen_tg(ids):
     with open(SEEN_TG_PATH, "w", encoding="utf-8") as f:
-        json.dump({"ids": ids[-500:]}, f, ensure_ascii=False, indent=2)
+       json.dump({"ids": ids[-500:]}, f, ensure_ascii=False, indent=2)
 
 def clean_message_text(raw_text: str) -> str:
     if not raw_text:
         return ""
-    text = re.sub(r"@[A-Za-z0-9_]{3,}", "", raw_text)
+    # جایگزینی نام‌های برند کانال مبدا با نام فارسی اس اف ایکس
+    text = raw_text.replace("یوتوکست", "اس اف ایکس")
+    text = text.replace("یوتوفارکس", "اس اف ایکس")
+    text = re.sub(r"\bUtoFx\b", "اس اف ایکس", text, flags=re.IGNORECASE)
+
+    # حذف آیدی‌ها و لینک‌های کانال مبدا
+    text = re.sub(r"@[A-Za-z0-9_]{3,}", "", text)
     text = re.sub(r"https?://(?:t\.me|telegram\.me)/\S+", "", text)
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     return "\n".join(lines).strip()
+
 
 def apply_sfx_logo_and_mask(image_bytes: bytes) -> bytes:
     """
