@@ -32,7 +32,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install --extra-index-url https://pytorch.org /whl/cpu torch torchvision
+          pip install --extra-index-url https://download.pytorch.org/whl/cpu torch torchvision
           pip install requests beautifulsoup4 Pillow easyocr numpy
 
       - name: Run tg_channel_bot
