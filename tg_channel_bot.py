@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """
 Runs on GitHub Actions every 30 minutes:
-- Scrapes @UtoFx via t.me/s/UtoFx
-- Cleans source @mentions and links
-- Masks bottom watermark/ID on photos and stamps a custom SFX logo badge
+- Scrapes @UtoFx via t.me/s/UtoFx preserving Telegram HTML formatting (<blockquote>, <b>, <i>, etc.)
+- Cleans source @mentions, links, and replaces brand names with اس اف ایکس
+- Masks bottom/detected watermark/ID on photos via EasyOCR and stamps a custom SFX logo badge
 - Posts new messages to @Hossein_sfx2 and saves state in seen_tg.json.
 """
+import html
 import io
 import json
 import os
 import re
 import requests
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, NavigableString, Tag
 from PIL import Image, ImageDraw
 
 import bot
@@ -41,7 +42,7 @@ def load_seen_tg():
 
 def save_seen_tg(ids):
     with open(SEEN_TG_PATH, "w", encoding="utf-8") as f:
-       json.dump({"ids": ids[-500:]}, f, ensure_ascii=False, indent=2)
+        json.dump({"ids": ids[-500:]}, f, ensure_ascii=False, indent=2)
 
 def clean_message_text(raw_text: str) -> str:
     if not raw_text:
@@ -54,8 +55,69 @@ def clean_message_text(raw_text: str) -> str:
     # حذف آیدی‌ها و لینک‌های کانال مبدا
     text = re.sub(r"@[A-Za-z0-9_]{3,}", "", text)
     text = re.sub(r"https?://(?:t\.me|telegram\.me)/\S+", "", text)
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    return "\n".join(lines).strip()
+    return text
+
+def element_to_tg_html(node) -> str:
+    """تبدیل ساختار HTML صفحه وب تلگرام به تگ‌های استاندارد و مجاز Bot API (b, i, u, s, code, blockquote)"""
+    if isinstance(node, NavigableString):
+        cleaned = clean_message_text(str(node))
+        return html.escape(cleaned, quote=False)
+
+    if not isinstance(node, Tag):
+        return ""
+
+    name = node.name.lower()
+    if name == "br":
+        return "\n"
+
+    if name == "i" and "emoji" in (node.get("class") or []):
+        inner_txt = node.get_text()
+        return html.escape(inner_txt, quote=False)
+
+    children_html = "".join(element_to_tg_html(child) for child in node.children)
+
+    if name in ("b", "strong"):
+        return f"<b>{children_html}</b>" if children_html.strip() else children_html
+    if name in ("i", "em"):
+        return f"<i>{children_html}</i>" if children_html.strip() else children_html
+    if name in ("u", "ins"):
+        return f"<u>{children_html}</u>" if children_html.strip() else children_html
+    if name in ("s", "strike", "del"):
+        return f"<s>{children_html}</s>" if children_html.strip() else children_html
+    if name == "code":
+        return f"<code>{children_html}</code>" if children_html.strip() else children_html
+    if name == "pre":
+        return f"<pre>{children_html}</pre>" if children_html.strip() else children_html
+    if name == "blockquote":
+        inner = children_html.strip()
+        return f"<blockquote>{inner}</blockquote>" if inner else ""
+
+    return children_html
+
+def format_message_html(text_el) -> str:
+    if not text_el:
+        return ""
+    raw_html = element_to_tg_html(text_el)
+    lines = [line.strip() for line in raw_html.splitlines()]
+    cleaned_lines = []
+    empty_streak = 0
+    for ln in lines:
+        if not ln:
+            empty_streak += 1
+            if empty_streak <= 1:
+                cleaned_lines.append("")
+        else:
+            empty_streak = 0
+            cleaned_lines.append(ln)
+    return "\n".join(cleaned_lines).strip()
+
+def safe_truncate_html(html_str: str, max_len: int) -> str:
+    """اگر متن از سقف کاراکتر تلگرام بیشتر شد، تگ‌های HTML را برای جلوگیری از خطا ساده می‌کند"""
+    if len(html_str) <= max_len:
+        return html_str
+    plain = BeautifulSoup(html_str, "html.parser").get_text()
+    return html.escape(plain[: max_len - 3] + "...", quote=False)
+
 _OCR_READER = None
 
 def _get_ocr_reader():
@@ -89,7 +151,6 @@ def apply_sfx_logo_and_mask(image_bytes: bytes) -> bytes:
             if any(kw in clean_det for kw in target_keywords):
                 xs = [pt[0] for pt in bbox]
                 ys = [pt[1] for pt in bbox]
-                # کمی حاشیه اضافه برای پوشاندن کامل کادر زرد یا حاشیه اطراف متن
                 pad_x = max(14, int((max(xs) - min(xs)) * 0.18))
                 pad_y = max(8, int((max(ys) - min(ys)) * 0.35))
 
@@ -98,7 +159,6 @@ def apply_sfx_logo_and_mask(image_bytes: bytes) -> bytes:
                 x2 = min(W, int(max(xs)) + pad_x)
                 y2 = min(H, int(max(ys)) + pad_y)
 
-                # نمونه‌برداری از رنگ پس‌زمینه اطراف کادر شناسایی‌شده (بالا و چپ کادر)
                 sample_points = []
                 for sx in range(x1, x2, max(1, (x2 - x1) // 8)):
                     if y1 - 4 >= 0:
@@ -113,7 +173,6 @@ def apply_sfx_logo_and_mask(image_bytes: bytes) -> bytes:
                 else:
                     avg_r, avg_g, avg_b = (18, 30, 52)
 
-                # پر کردن ناحیه متن با رنگ پس‌زمینه و محو کردن لبه‌ها
                 d_mask = ImageDraw.Draw(img)
                 d_mask.rounded_rectangle((x1, y1, x2, y2), radius=6, fill=(avg_r, avg_g, avg_b, 255))
                 blur_region = img.crop((max(0, x1 - 3), max(0, y1 - 3), min(W, x2 + 3), min(H, y2 + 3)))
@@ -215,13 +274,9 @@ def fetch_channel_posts(channel: str):
         for reply_block in msg_div.select(".tgme_widget_message_reply"):
             reply_block.decompose()
 
-        # استخراج متن متعلق به همین پیام
+        # استخراج متن با حفظ فرمت‌بندی HTML (Blockquote, Bold, Italic)
         text_el = msg_div.select_one(".tgme_widget_message_text")
-        raw_text = ""
-        if text_el:
-            for br in text_el.find_all("br"):
-                br.replace_with("\n")
-            raw_text = text_el.get_text()
+        formatted_html = format_message_html(text_el)
 
         # استخراج عکس متعلق به همین پیام (فقط اولین عکس مستقیمِ خود همین پیام)
         photo_url = None
@@ -231,37 +286,41 @@ def fetch_channel_posts(channel: str):
             if m:
                 photo_url = m.group(1)
 
-        cleaned_text = clean_message_text(raw_text)
-        if not cleaned_text and not photo_url:
+        if not formatted_html and not photo_url:
             continue
 
         posts.append({
             "id": post_id,
-            "text": cleaned_text,
+            "html": formatted_html,
             "photo_url": photo_url,
         })
     return posts
 
-def send_text_message(text: str):
+def send_text_message(html_body: str):
     base_url = "https://api." + "telegram.org/bot"
     r = requests.post(
         f"{base_url}{bot.BOT_TOKEN}/sendMessage",
         data={
             "chat_id": TARGET_CHAT_ID,
-            "text": text[:4096],
+            "text": html_body,
+            "parse_mode": "HTML",
             "disable_web_page_preview": True,
         },
         timeout=30,
     )
     r.raise_for_status()
 
-def send_rebranded_photo(photo_url: str, caption: str):
+def send_rebranded_photo(photo_url: str, caption_html: str):
     raw_img = requests.get(photo_url, headers=HEADERS, timeout=30).content
     branded_png = apply_sfx_logo_and_mask(raw_img)
     base_url = "https://api." + "telegram.org/bot"
     r = requests.post(
         f"{base_url}{bot.BOT_TOKEN}/sendPhoto",
-        data={"chat_id": TARGET_CHAT_ID, "caption": caption[:1024]},
+        data={
+            "chat_id": TARGET_CHAT_ID,
+            "caption": caption_html,
+            "parse_mode": "HTML",
+        },
         files={"photo": ("news.png", branded_png, "image/png")},
         timeout=60,
     )
@@ -287,22 +346,23 @@ def check_and_forward():
 
     sent_count = 0
     for p in new_posts:
-        body = p["text"]
+        body_html = p["html"]
+        footer_escaped = html.escape(FOOTER_TAGS, quote=False)
         if p["photo_url"]:
-            max_len = 1024 - len(FOOTER_TAGS)
-            caption = (body[:max_len] + FOOTER_TAGS) if body else FOOTER_TAGS.strip()
+            max_len = 1024 - len(footer_escaped)
+            caption = (safe_truncate_html(body_html, max_len) + footer_escaped) if body_html else footer_escaped.strip()
             send_rebranded_photo(p["photo_url"], caption)
         else:
-            if not body:
+            if not body_html:
                 continue
-            max_len = 4096 - len(FOOTER_TAGS)
-            msg = body[:max_len] + FOOTER_TAGS
+            max_len = 4096 - len(footer_escaped)
+            msg = safe_truncate_html(body_html, max_len) + footer_escaped
             send_text_message(msg)
 
         seen.append(p["id"])
         save_seen_tg(seen)
         sent_count += 1
-        print(f"[tg_channel_bot] با لوگوی SFX ارسال شد: {p['id']}")
+        print(f"[tg_channel_bot] با فرمت HTML و لوگوی SFX ارسال شد: {p['id']}")
 
     return sent_count
 
