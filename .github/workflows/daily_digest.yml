@@ -1,0 +1,27 @@
+name: Daily Market Wrap Card (SFX Promo)
+
+on:
+  schedule:
+    # هر شب ساعت 22:00 به وقت ایران (18:30 UTC)
+    - cron: '30 18 * * *'
+  workflow_dispatch:
+
+jobs:
+  daily-wrap:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install requests beautifulsoup4 Pillow
+
+      - name: Generate and post Daily Wrap card
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+        run: python daily_digest_bot.py
