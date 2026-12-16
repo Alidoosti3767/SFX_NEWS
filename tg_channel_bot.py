@@ -4,7 +4,7 @@ Runs on GitHub Actions every 30 minutes:
 - Scrapes @UtoFx via t.me/s/UtoFx preserving Telegram HTML formatting (<blockquote>, <b>, <i>, etc.)
 - Cleans source @mentions, links, and replaces brand names with اس اف ایکس
 - Masks bottom/detected watermark/ID on photos via EasyOCR and stamps a custom SFX logo badge
-- Posts new messages to @Hossein_sfx2 and saves state in seen_tg.json.
+- Posts new messages to @Hossein_sfx2 with inline glass join buttons and saves state in seen_tg.json.
 """
 import html
 import io
@@ -24,6 +24,17 @@ SOURCE_CHANNEL = os.getenv("SOURCE_TG_CHANNEL", "UtoFx").strip().lstrip("@")
 TARGET_CHAT_ID = "@Hossein_sfx2"
 FOOTER_TAGS = "\n\n🆔 @Signal_sfx\n🆔 @Hossein_sfx2"
 COVER_RATIO = 0.14
+
+REPLY_MARKUP = json.dumps({
+    "inline_keyboard": [
+        [
+            {"text": "🚀سیگنال رایگان | ترید فارکس🚀", "url": "https://t.me/Signal_sfx"},
+        ],
+        [
+            {"text": "⚡ اخبار فوری فارکس و کریپتو (SFX)", "url": "https://t.me/Hossein_sfx2"},
+        ],
+    ]
+}, ensure_ascii=False)
 
 HEADERS = {
     "User-Agent": (
@@ -304,6 +315,7 @@ def send_text_message(html_body: str):
             "chat_id": TARGET_CHAT_ID,
             "text": html_body,
             "parse_mode": "HTML",
+            "reply_markup": REPLY_MARKUP,
             "disable_web_page_preview": True,
         },
         timeout=30,
@@ -320,6 +332,7 @@ def send_rebranded_photo(photo_url: str, caption_html: str):
             "chat_id": TARGET_CHAT_ID,
             "caption": caption_html,
             "parse_mode": "HTML",
+            "reply_markup": REPLY_MARKUP,
         },
         files={"photo": ("news.png", branded_png, "image/png")},
         timeout=60,
