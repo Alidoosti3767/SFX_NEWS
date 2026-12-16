@@ -24,8 +24,16 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Cache OCR models
+        uses: actions/cache@v4
+        with:
+          path: ~/.EasyOCR
+          key: easyocr-en-models-v1
+
       - name: Install dependencies
-        run: pip install requests beautifulsoup4 Pillow
+        run: |
+          pip install --extra-index-url https://pytorch.org torch torchvision
+          pip install requests beautifulsoup4 Pillow easyocr numpy
 
       - name: Run tg_channel_bot
         env:
