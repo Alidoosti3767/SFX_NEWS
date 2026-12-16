@@ -56,35 +56,71 @@ def clean_message_text(raw_text: str) -> str:
     text = re.sub(r"https?://(?:t\.me|telegram\.me)/\S+", "", text)
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     return "\n".join(lines).strip()
+_OCR_READER = None
 
+def _get_ocr_reader():
+    global _OCR_READER
+    if _OCR_READER is None:
+        import easyocr
+        _OCR_READER = easyocr.Reader(["en"], gpu=False, verbose=False)
+    return _OCR_READER
 
 def apply_sfx_logo_and_mask(image_bytes: bytes) -> bytes:
     """
-    1. حذف هوشمند کادر زرد t.me/UtoFx بالای تیتر بدون پوشاندن متن خبر
-    2. محو کردن لوگوی UtoFX در گوشه بالا سمت چپ و درج لوگوی SFX با عرض دقیق و متناسب با متن
+    1. اسکن کل تصویر با هوش مصنوعی (OCR) در هر ابعادی برای یافتن و حذف خودکار:
+       UtoFx, t.me/UtoFx, UtoTimes.com
+    2. محو کردن لوگوی UtoFX در گوشه بالا سمت چپ و درج لوگوی SFX با عرض پویا
     """
+    import numpy as np
     from PIL import ImageFilter
 
     img = Image.open(io.BytesIO(image_bytes)).convert("RGBA")
     W, H = img.size
 
-    # --- 1. حذف هوشمند کادر زرد t.me/UtoFx در بخش میانی-پایینی ---
-    y_band_top = int(H * 0.51)
-    y_band_bot = int(H * 0.62)
-    x_band_left = int(W * 0.44)
-    x_band_right = int(W * 0.86)
+    # --- 1. اسکن کل تصویر با OCR برای پیدا کردن مختصات دقیق نوشته‌های UtoFx / UtoTimes ---
+    try:
+        reader = _get_ocr_reader()
+        np_img = np.array(img.convert("RGB"))
+        detections = reader.readtext(np_img)
 
-    patch = img.crop((x_band_left, y_band_top, x_band_right, y_band_bot))
-    px = patch.load()
-    pw, ph = patch.size
-    ref_r, ref_g, ref_b, _ = px[2, 2]
-    for py in range(ph):
-        for px_i in range(pw):
-            r, g, b, a = px[px_i, py]
-            if r > 180 and g > 150 and b < 110:
-                px[px_i, py] = (ref_r, ref_g, ref_b, 255)
-    patch = patch.filter(ImageFilter.GaussianBlur(radius=1.2))
-    img.paste(patch, (x_band_left, y_band_top))
+        target_keywords = ("utofx", "utotimes", "t.me/", "tme/")
+        for bbox, detected_text, conf in detections:
+            clean_det = detected_text.lower().replace(" ", "")
+            if any(kw in clean_det for kw in target_keywords):
+                xs = [pt[0] for pt in bbox]
+                ys = [pt[1] for pt in bbox]
+                # کمی حاشیه اضافه برای پوشاندن کامل کادر زرد یا حاشیه اطراف متن
+                pad_x = max(14, int((max(xs) - min(xs)) * 0.18))
+                pad_y = max(8, int((max(ys) - min(ys)) * 0.35))
+
+                x1 = max(0, int(min(xs)) - pad_x)
+                y1 = max(0, int(min(ys)) - pad_y)
+                x2 = min(W, int(max(xs)) + pad_x)
+                y2 = min(H, int(max(ys)) + pad_y)
+
+                # نمونه‌برداری از رنگ پس‌زمینه اطراف کادر شناسایی‌شده (بالا و چپ کادر)
+                sample_points = []
+                for sx in range(x1, x2, max(1, (x2 - x1) // 8)):
+                    if y1 - 4 >= 0:
+                        sample_points.append(img.getpixel((sx, y1 - 4))[:3])
+                    if y2 + 4 < H:
+                        sample_points.append(img.getpixel((sx, y2 + 4))[:3])
+
+                if sample_points:
+                    avg_r = int(sum(p[0] for p in sample_points) / len(sample_points))
+                    avg_g = int(sum(p[1] for p in sample_points) / len(sample_points))
+                    avg_b = int(sum(p[2] for p in sample_points) / len(sample_points))
+                else:
+                    avg_r, avg_g, avg_b = (18, 30, 52)
+
+                # پر کردن ناحیه متن با رنگ پس‌زمینه و محو کردن لبه‌ها
+                d_mask = ImageDraw.Draw(img)
+                d_mask.rounded_rectangle((x1, y1, x2, y2), radius=6, fill=(avg_r, avg_g, avg_b, 255))
+                blur_region = img.crop((max(0, x1 - 3), max(0, y1 - 3), min(W, x2 + 3), min(H, y2 + 3)))
+                blur_region = blur_region.filter(ImageFilter.GaussianBlur(radius=1.5))
+                img.paste(blur_region, (max(0, x1 - 3), max(0, y1 - 3)))
+    except Exception as ocr_err:
+        print(f"[tg_channel_bot] OCR scan warning: {ocr_err}")
 
     # --- 2. محاسبه دقیق ابعاد لوگو و فونت‌ها بر اساس عرض واقعی متن ---
     margin = max(14, int(W * 0.022))
@@ -105,10 +141,9 @@ def apply_sfx_logo_and_mask(image_bytes: bytes) -> bytes:
     gap_sep_sub = max(9, badge_h // 4)
     right_pad = max(14, badge_h // 3)
 
-    # عرض دقیق کپسول = پدینگ چپ + آیکون + فاصله + عرض SFX + فاصله + خط + فاصله + عرض آیدی + پدینگ راست
     badge_w = int(circle_pad + c_size + gap_icon_sfx + sfx_w + gap_sfx_sep + 2 + gap_sep_sub + sub_w + right_pad)
 
-    # --- 3. محو کردن لوگوی UtoFX در گوشه بالا سمت چپ به اندازه پوشش کامل ---
+    # --- 3. محو کردن لوگوی UtoFX در گوشه بالا سمت چپ ---
     logo_box_w = max(int(W * 0.28), badge_w + margin * 2)
     logo_box_h = max(int(H * 0.14), badge_h + margin * 2)
     tl_crop = img.crop((0, 0, logo_box_w, logo_box_h)).filter(ImageFilter.GaussianBlur(radius=18))
