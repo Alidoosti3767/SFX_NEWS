@@ -226,38 +226,3 @@ def send_daily_digest():
 
 if __name__ == "__main__":
     send_daily_digest()
-name: Daily Market Wrap Card (SFX Promo)
-
-on:
-  workflow_dispatch:
-
-permissions:
-  contents: write
-
-jobs:
-  daily-wrap:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repo
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Install dependencies
-        run: pip install requests beautifulsoup4 Pillow
-
-      - name: Generate and post Daily Wrap card
-        env:
-          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
-        run: python daily_digest_bot.py
-
-      - name: Save rotation state
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@https://github.com"
-          git add digest_state.json
-          git diff --staged --quiet || git commit -m "chore: advance daily digest theme"
-          git push
