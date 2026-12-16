@@ -205,32 +205,39 @@ def fetch_channel_posts(channel: str):
     soup = BeautifulSoup(r.text, "html.parser")
 
     posts = []
-    for wrap in soup.select(".tgme_widget_message_wrap"):
-        msg_div = wrap.select_one(".tgme_widget_message")
-        if not msg_div or not msg_div.get("data-post"):
+    # انتخاب دقیق خودِ حباب‌های پیام (نه لایه‌های بیرونی که ممکن است چند پیام را با هم ترکیب کنند)
+    for msg_div in soup.select(".tgme_widget_message[data-post]"):
+        post_id = msg_div.get("data-post", "").strip()
+        if not post_id:
             continue
-        post_id = msg_div["data-post"]
 
-        text_el = wrap.select_one(".tgme_widget_message_text")
+        # حذف بخش ریپلای از داخل این پیام تا عکس یا متنِ پیام ریپلای‌شده اشتباهی خوانده نشود
+        for reply_block in msg_div.select(".tgme_widget_message_reply"):
+            reply_block.decompose()
+
+        # استخراج متن متعلق به همین پیام
+        text_el = msg_div.select_one(".tgme_widget_message_text")
         raw_text = ""
         if text_el:
             for br in text_el.find_all("br"):
                 br.replace_with("\n")
             raw_text = text_el.get_text()
 
+        # استخراج عکس متعلق به همین پیام (فقط اولین عکس مستقیمِ خود همین پیام)
         photo_url = None
-        photo_el = wrap.select_one(".tgme_widget_message_photo_wrap")
+        photo_el = msg_div.select_one("a.tgme_widget_message_photo_wrap")
         if photo_el and photo_el.get("style"):
             m = re.search(r"url\(['\"]?(https?://[^'\")]+)['\"]?\)", photo_el["style"])
             if m:
                 photo_url = m.group(1)
 
-        if not raw_text.strip() and not photo_url:
+        cleaned_text = clean_message_text(raw_text)
+        if not cleaned_text and not photo_url:
             continue
 
         posts.append({
             "id": post_id,
-            "text": clean_message_text(raw_text),
+            "text": cleaned_text,
             "photo_url": photo_url,
         })
     return posts
