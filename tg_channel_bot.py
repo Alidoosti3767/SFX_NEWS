@@ -21,7 +21,7 @@ SEEN_TG_PATH = os.path.join(HERE, "seen_tg.json")
 
 SOURCE_CHANNEL = os.getenv("SOURCE_TG_CHANNEL", "UtoFx").strip().lstrip("@")
 TARGET_CHAT_ID = "@Hossein_sfx2"
-FOOTER_TAGS = "\n\n🆔 @Hossein_sfx2"
+FOOTER_TAGS = "\n\n🆔 @Signal_sfx\n🆔 @Hossein_sfx2"
 COVER_RATIO = 0.14
 
 HEADERS = {
