@@ -52,33 +52,76 @@ def clean_message_text(raw_text: str) -> str:
     return "\n".join(lines).strip()
 
 def apply_sfx_logo_and_mask(image_bytes: bytes) -> bytes:
+    """
+    1. حذف هوشمند کادر زرد t.me/UtoFx بالای تیتر بدون پوشاندن متن خبر
+    2. محو کردن لوگوی UtoFX در گوشه بالا سمت چپ و درج لوگوی SFX با عرض دقیق و متناسب با متن
+    """
+    from PIL import ImageFilter
+
     img = Image.open(io.BytesIO(image_bytes)).convert("RGBA")
     W, H = img.size
 
+    # --- 1. حذف هوشمند کادر زرد t.me/UtoFx در بخش میانی-پایینی ---
+    y_band_top = int(H * 0.51)
+    y_band_bot = int(H * 0.62)
+    x_band_left = int(W * 0.44)
+    x_band_right = int(W * 0.86)
+
+    patch = img.crop((x_band_left, y_band_top, x_band_right, y_band_bot))
+    px = patch.load()
+    pw, ph = patch.size
+    ref_r, ref_g, ref_b, _ = px[2, 2]
+    for py in range(ph):
+        for px_i in range(pw):
+            r, g, b, a = px[px_i, py]
+            if r > 180 and g > 150 and b < 110:
+                px[px_i, py] = (ref_r, ref_g, ref_b, 255)
+    patch = patch.filter(ImageFilter.GaussianBlur(radius=1.2))
+    img.paste(patch, (x_band_left, y_band_top))
+
+    # --- 2. محاسبه دقیق ابعاد لوگو و فونت‌ها بر اساس عرض واقعی متن ---
+    margin = max(14, int(W * 0.022))
+    badge_h = max(36, int(H * 0.062))
+    circle_pad = max(4, badge_h // 10)
+    c_size = badge_h - 2 * circle_pad
+
+    font_size = max(16, int(badge_h * 0.54))
+    f_logo = bot.load_font(bot.BOLD_CANDIDATES, font_size)
+    f_sub = bot.load_font(bot.FONT_CANDIDATES, max(11, int(badge_h * 0.28)))
+
+    tmp_d = ImageDraw.Draw(img)
+    sfx_w = tmp_d.textlength("SFX", font=f_logo)
+    sub_w = tmp_d.textlength("@Hossein_sfx2", font=f_sub)
+
+    gap_icon_sfx = max(10, badge_h // 4)
+    gap_sfx_sep = max(9, badge_h // 4)
+    gap_sep_sub = max(9, badge_h // 4)
+    right_pad = max(14, badge_h // 3)
+
+    # عرض دقیق کپسول = پدینگ چپ + آیکون + فاصله + عرض SFX + فاصله + خط + فاصله + عرض آیدی + پدینگ راست
+    badge_w = int(circle_pad + c_size + gap_icon_sfx + sfx_w + gap_sfx_sep + 2 + gap_sep_sub + sub_w + right_pad)
+
+    # --- 3. محو کردن لوگوی UtoFX در گوشه بالا سمت چپ به اندازه پوشش کامل ---
+    logo_box_w = max(int(W * 0.28), badge_w + margin * 2)
+    logo_box_h = max(int(H * 0.14), badge_h + margin * 2)
+    tl_crop = img.crop((0, 0, logo_box_w, logo_box_h)).filter(ImageFilter.GaussianBlur(radius=18))
+    img.paste(tl_crop, (0, 0))
+
     overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     od = ImageDraw.Draw(overlay)
-
-    solid_h = max(48, int(H * COVER_RATIO))
-    fade_h = max(40, int(H * 0.12))
-    start_fade = max(0, H - solid_h - fade_h)
-
-    for y in range(start_fade, H):
-        if y < H - solid_h:
-            progress = (y - start_fade) / max(1, fade_h)
-            alpha = int(248 * (progress ** 1.3))
-        else:
-            alpha = 248
-        od.line((0, y, W, y), fill=(10, 14, 23, alpha))
-
+    for y in range(int(logo_box_h * 1.15)):
+        alpha_y = max(0.0, 1.0 - (y / (logo_box_h * 1.15)))
+        for x in range(int(logo_box_w * 1.15)):
+            alpha_x = max(0.0, 1.0 - (x / (logo_box_w * 1.15)))
+            alpha = int(215 * (alpha_x * alpha_y) ** 0.85)
+            if alpha > 0:
+                od.point((x, y), fill=(12, 17, 28, alpha))
     img = Image.alpha_composite(img, overlay)
     d = ImageDraw.Draw(img)
 
-    badge_h = max(36, int(solid_h * 0.68))
-    badge_w = max(175, int(badge_h * 4.5))
-    bx1 = (W - badge_w) // 2
-    by1 = H - solid_h + (solid_h - badge_h) // 2
-    bx2 = bx1 + badge_w
-    by2 = by1 + badge_h
+    # --- 4. رسم کپسول لوگو با عرض محاسبه‌شده دقیق ---
+    bx1, by1 = margin, margin
+    bx2, by2 = bx1 + badge_w, by1 + badge_h
     radius = badge_h // 2
 
     d.rounded_rectangle(
@@ -89,10 +132,7 @@ def apply_sfx_logo_and_mask(image_bytes: bytes) -> bytes:
         width=max(2, badge_h // 18),
     )
 
-    circle_pad = max(4, badge_h // 10)
-    c_size = badge_h - 2 * circle_pad
-    cx1 = bx1 + circle_pad
-    cy1 = by1 + circle_pad
+    cx1, cy1 = bx1 + circle_pad, by1 + circle_pad
     d.ellipse((cx1, cy1, cx1 + c_size, cy1 + c_size), fill=(245, 185, 65, 255))
 
     bar_w = max(2, c_size // 7)
@@ -102,36 +142,15 @@ def apply_sfx_logo_and_mask(image_bytes: bytes) -> bytes:
     d.rectangle((mid_x - bar_w // 2, mid_y - c_size // 6, mid_x + bar_w // 2, mid_y + c_size // 5), fill=(15, 20, 32, 255))
     d.rectangle((mid_x + bar_w, mid_y - c_size // 3, mid_x + bar_w * 2, mid_y + c_size // 5), fill=(15, 20, 32, 255))
 
-    font_size = max(18, int(badge_h * 0.56))
-    f_logo = bot.load_font(bot.BOLD_CANDIDATES, font_size)
-    text_x = cx1 + c_size + max(12, badge_h // 4)
     text_y = by1 + badge_h // 2
-    d.text(
-        (text_x, text_y),
-        "SFX",
-        font=f_logo,
-        fill=(255, 255, 255, 255),
-        anchor="lm",
-        stroke_width=1,
-        stroke_fill=(0, 0, 0, 255),
-    )
+    text_x = cx1 + c_size + gap_icon_sfx
+    d.text((text_x, text_y), "SFX", font=f_logo, fill=(255, 255, 255, 255), anchor="lm")
 
-    sfx_w = d.textlength("SFX", font=f_logo)
-    sep_x = int(text_x + sfx_w + max(8, badge_h // 5))
-    if sep_x + 40 < bx2 - circle_pad:
-        d.line(
-            (sep_x, by1 + circle_pad * 2, sep_x, by2 - circle_pad * 2),
-            fill=(245, 185, 65, 160),
-            width=1,
-        )
-        f_sub = bot.load_font(bot.FONT_CANDIDATES, max(11, int(badge_h * 0.28)))
-        d.text(
-            (sep_x + max(7, badge_h // 6), text_y),
-            "@Hossein_sfx2",
-            font=f_sub,
-            fill=(220, 228, 245, 240),
-            anchor="lm",
-        )
+    sep_x = int(text_x + sfx_w + gap_sfx_sep)
+    d.line((sep_x, by1 + circle_pad * 2, sep_x, by2 - circle_pad * 2), fill=(245, 185, 65, 180), width=1)
+
+    sub_x = sep_x + 2 + gap_sep_sub
+    d.text((sub_x, text_y), "@Hossein_sfx2", font=f_sub, fill=(220, 228, 245, 245), anchor="lm")
 
     out = io.BytesIO()
     img.convert("RGB").save(out, "PNG", optimize=True)
