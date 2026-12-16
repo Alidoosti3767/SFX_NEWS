@@ -1,9 +1,6 @@
 name: Daily Market Wrap Card (SFX Promo)
 
 on:
-  schedule:
-    # هر شب ساعت 22:00 به وقت ایران (18:30 UTC)
-    - cron: '30 18 * * *'
   workflow_dispatch:
 
 jobs:
