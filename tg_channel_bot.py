@@ -152,83 +152,68 @@ def build_smart_reply_markup(html_text: str) -> str:
         ]
     }, ensure_ascii=False)
 def apply_sfx_logo_and_mask(image_bytes: bytes) -> bytes:
+    """بدون کات کردن عکس، فقط کادر زرد t.me/UtoFx را با لوگوی SFX می‌پوشاند"""
     import cv2
     import numpy as np
 
     img = Image.open(io.BytesIO(image_bytes)).convert("RGBA")
     W, H = img.size
     rgb_np = np.array(img.convert("RGB"))
-    bgr_np = cv2.cvtColor(rgb_np, cv2.COLOR_RGB2BGR)
-    mask = np.zeros((H, W), dtype=np.uint8)
+    d = ImageDraw.Draw(img)
 
-    y_s, y_e = int(H * 0.42), int(H * 0.78)
+    badge_cx, badge_cy = int(W * 0.14), int(H * 0.05)
+    badge_min_w, badge_min_h = 0, 0
+    found_mid_tag = False
+
+    # ۱. پیدا کردن مختصات دقیق برچسب زرد t.me/UtoFx
+    y_s, y_e = int(H * 0.45), int(H * 0.72)
     roi = rgb_np[y_s:y_e, :, :]
     r_ch = roi[:, :, 0].astype(np.int16)
     g_ch = roi[:, :, 1].astype(np.int16)
     b_ch = roi[:, :, 2].astype(np.int16)
-    yellow_badge = (r_ch > 175) & (g_ch > 130) & (b_ch < 115) & ((r_ch - b_ch) > 85)
+    yellow_badge = (r_ch > 185) & (g_ch > 145) & (b_ch < 105) & ((r_ch - b_ch) > 100)
     if np.any(yellow_badge):
-        badge_mask = yellow_badge.astype(np.uint8) * 255
-        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (30, 18))
-        badge_mask = cv2.dilate(badge_mask, kernel, iterations=1)
-        mask[y_s:y_e, :] = cv2.bitwise_or(mask[y_s:y_e, :], badge_mask)
+        num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(yellow_badge.astype(np.uint8))
+        for lbl in range(1, num_labels):
+            bw = int(stats[lbl, cv2.CC_STAT_WIDTH])
+            bh = int(stats[lbl, cv2.CC_STAT_HEIGHT])
+            if 35 <= bw <= 240 and 12 <= bh <= 55:
+                bx = int(stats[lbl, cv2.CC_STAT_LEFT])
+                by = int(stats[lbl, cv2.CC_STAT_TOP]) + y_s
+                badge_cx = bx + bw // 2
+                badge_cy = by + bh // 2
+                badge_min_w, badge_min_h = bw, bh
+                found_mid_tag = True
+                break
 
+    # ۲. اسکن OCR برای پوشاندن UtoTimes.com و لوگوی UtoFX
     try:
         reader = _get_ocr_reader()
         detections = reader.readtext(rgb_np)
-        target_keywords = ("utofx", "utotimes", "t.me", "tme/", "uto")
         for bbox, detected_text, conf in detections:
             clean_det = detected_text.lower().replace(" ", "")
-            if any(kw in clean_det for kw in target_keywords):
-                xs = [pt[0] for pt in bbox]
-                ys = [pt[1] for pt in bbox]
-                pad_x = max(18, int((max(xs) - min(xs)) * 0.28))
-                pad_y = max(12, int((max(ys) - min(ys)) * 0.48))
-                x1, y1 = max(0, int(min(xs)) - pad_x), max(0, int(min(ys)) - pad_y)
-                x2, y2 = min(W, int(max(xs)) + pad_x), min(H, int(max(ys)) + pad_y)
-                mask[y1:y2, x1:x2] = 255
-    except Exception as ocr_err:
-        print(f"[tg_channel_bot] OCR warning: {ocr_err}")
+            xs = [pt[0] for pt in bbox]
+            ys = [pt[1] for pt in bbox]
+            x1, y1 = max(0, int(min(xs)) - 10), max(0, int(min(ys)) - 6)
+            x2, y2 = min(W, int(max(xs)) + 10), min(H, int(max(ys)) + 6)
 
-    if np.any(mask > 0):
-        inpainted_bgr = cv2.inpaint(bgr_np, mask, inpaintRadius=7, flags=cv2.INPAINT_TELEA)
-        img = Image.fromarray(cv2.cvtColor(inpainted_bgr, cv2.COLOR_BGR2RGB)).convert("RGBA")
+            if "utotimes" in clean_det:
+                sample_col = img.getpixel((max(0, x1 - 5), max(0, y1 - 4)))
+                d.rectangle((x1, y1, x2, y2), fill=sample_col)
+            elif any(kw in clean_det for kw in ("utofx", "t.me", "tme/")):
+                if y1 < H * 0.22:
+                    d.rounded_rectangle((x1 - 4, y1 - 4, x2 + 6, y2 + 4), radius=10, fill=(16, 22, 34, 250))
+                elif not found_mid_tag:
+                    badge_cx = (x1 + x2) // 2
+                    badge_cy = (y1 + y2) // 2
+                    badge_min_w = x2 - x1
+                    badge_min_h = y2 - y1
+                    found_mid_tag = True
+    except Exception:
+        pass
 
-    margin = max(14, int(W * 0.022))
-    badge_h = max(36, int(H * 0.062))
-    circle_pad = max(4, badge_h // 10)
-    c_size = badge_h - 2 * circle_pad
-
-    f_logo = bot.load_font(bot.BOLD_CANDIDATES, max(16, int(badge_h * 0.54)))
-    f_sub = bot.load_font(bot.FONT_CANDIDATES, max(11, int(badge_h * 0.28)))
-
-    tmp_d = ImageDraw.Draw(img)
-    sfx_w = tmp_d.textlength("SFX", font=f_logo)
-    sub_w = tmp_d.textlength("@Hossein_sfx2", font=f_sub)
-    gap_icon_sfx, gap_sfx_sep, gap_sep_sub, right_pad = max(10, badge_h // 4), max(9, badge_h // 4), max(9, badge_h // 4), max(14, badge_h // 3)
-    badge_w = int(circle_pad + c_size + gap_icon_sfx + sfx_w + gap_sfx_sep + 2 + gap_sep_sub + sub_w + right_pad)
-
-    d = ImageDraw.Draw(img)
-    bx1, by1 = margin, margin
-    bx2, by2 = bx1 + badge_w, by1 + badge_h
-    d.rounded_rectangle((bx1, by1, bx2, by2), radius=badge_h // 2, fill=(18, 24, 38, 245), outline=(245, 185, 65, 255), width=max(2, badge_h // 18))
-
-    cx1, cy1 = bx1 + circle_pad, by1 + circle_pad
-    d.ellipse((cx1, cy1, cx1 + c_size, cy1 + c_size), fill=(245, 185, 65, 255))
-
-    bar_w = max(2, c_size // 7)
-    mid_x, mid_y = cx1 + c_size // 2, cy1 + c_size // 2
-    d.rectangle((mid_x - bar_w * 2, mid_y, mid_x - bar_w, mid_y + c_size // 5), fill=(15, 20, 32, 255))
-    d.rectangle((mid_x - bar_w // 2, mid_y - c_size // 6, mid_x + bar_w // 2, mid_y + c_size // 5), fill=(15, 20, 32, 255))
-    d.rectangle((mid_x + bar_w, mid_y - c_size // 3, mid_x + bar_w * 2, mid_y + c_size // 5), fill=(15, 20, 32, 255))
-
-    text_y = by1 + badge_h // 2
-    text_x = cx1 + c_size + gap_icon_sfx
-    d.text((text_x, text_y), "SFX", font=f_logo, fill=(255, 255, 255, 255), anchor="lm")
-
-    sep_x = int(text_x + sfx_w + gap_sfx_sep)
-    d.line((sep_x, by1 + circle_pad * 2, sep_x, by2 - circle_pad * 2), fill=(245, 185, 65, 180), width=1)
-    d.text((sep_x + 2 + gap_sep_sub, text_y), "@Hossein_sfx2", font=f_sub, fill=(220, 228, 245, 245), anchor="lm")
+    # ۳. نشاندن کپسول لوگو روی همان برچسب مبدا (بدون کات کردن ابعاد عکس)
+    img = _draw_sfx_badge(img, badge_cx, badge_cy, badge_min_w, badge_min_h)
 
     out = io.BytesIO()
     img.convert("RGB").save(out, "PNG", optimize=True)
