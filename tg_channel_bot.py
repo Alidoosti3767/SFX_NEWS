@@ -151,6 +151,46 @@ def build_smart_reply_markup(html_text: str) -> str:
             [{"text": btn2_text, "url": f"{TG_BASE}Hossein_sfx2"}],
         ]
     }, ensure_ascii=False)
+def _draw_sfx_badge(img: Image.Image, target_cx: int, target_cy: int, min_w: int = 0, min_h: int = 0) -> Image.Image:
+    W, H = img.size
+    badge_h = max(36, int(H * 0.056), min_h + 10)
+    circle_pad = max(4, badge_h // 10)
+    c_size = badge_h - 2 * circle_pad
+
+    f_logo = bot.load_font(bot.BOLD_CANDIDATES, max(16, int(badge_h * 0.54)))
+    f_sub = bot.load_font(bot.FONT_CANDIDATES, max(11, int(badge_h * 0.28)))
+
+    d = ImageDraw.Draw(img)
+    sfx_w = d.textlength("SFX", font=f_logo)
+    sub_w = d.textlength("@Hossein_sfx2", font=f_sub)
+    gap_icon_sfx, gap_sfx_sep, gap_sep_sub, right_pad = max(10, badge_h // 4), max(9, badge_h // 4), max(9, badge_h // 4), max(14, badge_h // 3)
+    calc_w = int(circle_pad + c_size + gap_icon_sfx + sfx_w + gap_sfx_sep + 2 + gap_sep_sub + sub_w + right_pad)
+    badge_w = max(calc_w, min_w + 16)
+
+    margin = max(12, int(W * 0.02))
+    bx1 = max(margin, min(W - margin - badge_w, target_cx - badge_w // 2))
+    by1 = max(margin, min(H - margin - badge_h, target_cy - badge_h // 2))
+    bx2, by2 = bx1 + badge_w, by1 + badge_h
+
+    d.rounded_rectangle((bx1, by1, bx2, by2), radius=badge_h // 2, fill=(16, 22, 34, 252), outline=(245, 185, 65, 255), width=max(2, badge_h // 18))
+
+    cx1, cy1 = bx1 + circle_pad, by1 + circle_pad
+    d.ellipse((cx1, cy1, cx1 + c_size, cy1 + c_size), fill=(245, 185, 65, 255))
+
+    bar_w = max(2, c_size // 7)
+    mid_x, mid_y = cx1 + c_size // 2, cy1 + c_size // 2
+    d.rectangle((mid_x - bar_w * 2, mid_y, mid_x - bar_w, mid_y + c_size // 5), fill=(15, 20, 32, 255))
+    d.rectangle((mid_x - bar_w // 2, mid_y - c_size // 6, mid_x + bar_w // 2, mid_y + c_size // 5), fill=(15, 20, 32, 255))
+    d.rectangle((mid_x + bar_w, mid_y - c_size // 3, mid_x + bar_w * 2, mid_y + c_size // 5), fill=(15, 20, 32, 255))
+
+    text_y = by1 + badge_h // 2
+    text_x = cx1 + c_size + gap_icon_sfx
+    d.text((text_x, text_y), "SFX", font=f_logo, fill=(255, 255, 255, 255), anchor="lm")
+
+    sep_x = int(text_x + sfx_w + gap_sfx_sep)
+    d.line((sep_x, by1 + circle_pad * 2, sep_x, by2 - circle_pad * 2), fill=(245, 185, 65, 180), width=1)
+    d.text((sep_x + 2 + gap_sep_sub, text_y), "@Hossein_sfx2", font=f_sub, fill=(220, 228, 245, 250), anchor="lm")
+    return img
 def apply_sfx_logo_and_mask(image_bytes: bytes) -> bytes:
     """بدون کات کردن عکس، فقط کادر زرد t.me/UtoFx را با لوگوی SFX می‌پوشاند"""
     import cv2
