@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+import time
 import requests
 from bs4 import BeautifulSoup, NavigableString, Tag
 from PIL import Image, ImageDraw
@@ -40,7 +41,7 @@ def load_seen_tg():
 
 def save_seen_tg(ids):
     with open(SEEN_TG_PATH, "w", encoding="utf-8") as f:
-        json.dump({"ids": ids[-500:]}, f, ensure_ascii=False, indent=2)
+        json.dump({"ids": ids[-600:]}, f, ensure_ascii=False, indent=2)
 
 def clean_brand_and_links(text: str) -> str:
     text = text.replace("یوتوکست", "اس اف ایکس").replace("یوتوفارکس", "اس اف ایکس")
@@ -68,10 +69,8 @@ def element_to_tg_html(node) -> str:
         return f"<u>{children_html}</u>" if children_html.strip() else children_html
     if name in ("s", "strike", "del"):
         return f"<s>{children_html}</s>" if children_html.strip() else children_html
-    if name == "code":
+    if name in ("code", "pre"):
         return f"<code>{children_html}</code>" if children_html.strip() else children_html
-    if name == "pre":
-        return f"<pre>{children_html}</pre>" if children_html.strip() else children_html
     if name == "blockquote":
         inner = children_html.strip()
         return f"<blockquote>{inner}</blockquote>" if inner else ""
@@ -122,6 +121,20 @@ def is_promo_or_ad_post(msg_div, raw_text: str) -> bool:
                 return True
     return False
 
+def has_blocked_media(msg_div) -> bool:
+    """تشخیص ویس، فایل صوتی، ویدیو و گیف برای حذف کامل پست و متنش"""
+    blocked_selectors = (
+        ".tgme_widget_message_voice",
+        ".tgme_widget_message_audio",
+        ".tgme_widget_message_video_wrap",
+        ".tgme_widget_message_video",
+        ".tgme_widget_message_roundvideo_wrap",
+        ".tgme_widget_message_roundvideo",
+        "video",
+        "audio",
+    )
+    return any(msg_div.select_one(sel) is not None for sel in blocked_selectors)
+
 def build_smart_reply_markup(html_text: str) -> str:
     txt = html_text.lower()
     if any(w in txt for w in ("طلا", "انس", "xau", "gold")):
@@ -138,7 +151,6 @@ def build_smart_reply_markup(html_text: str) -> str:
             [{"text": btn2_text, "url": f"{TG_BASE}Hossein_sfx2"}],
         ]
     }, ensure_ascii=False)
-
 def apply_sfx_logo_and_mask(image_bytes: bytes) -> bytes:
     import cv2
     import numpy as np
@@ -149,10 +161,7 @@ def apply_sfx_logo_and_mask(image_bytes: bytes) -> bytes:
     bgr_np = cv2.cvtColor(rgb_np, cv2.COLOR_RGB2BGR)
     mask = np.zeros((H, W), dtype=np.uint8)
 
-    #tl_w, tl_h = int(W * 0.28), int(H * 0.14)
-    #mask[0:tl_h, 0:tl_w] = 255
-
-    y_s, y_e = int(H * 0.42), int(H * 0.75)
+    y_s, y_e = int(H * 0.42), int(H * 0.78)
     roi = rgb_np[y_s:y_e, :, :]
     r_ch = roi[:, :, 0].astype(np.int16)
     g_ch = roi[:, :, 1].astype(np.int16)
@@ -160,9 +169,10 @@ def apply_sfx_logo_and_mask(image_bytes: bytes) -> bytes:
     yellow_badge = (r_ch > 175) & (g_ch > 130) & (b_ch < 115) & ((r_ch - b_ch) > 85)
     if np.any(yellow_badge):
         badge_mask = yellow_badge.astype(np.uint8) * 255
-        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (28, 16))
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (30, 18))
         badge_mask = cv2.dilate(badge_mask, kernel, iterations=1)
         mask[y_s:y_e, :] = cv2.bitwise_or(mask[y_s:y_e, :], badge_mask)
+
     try:
         reader = _get_ocr_reader()
         detections = reader.readtext(rgb_np)
@@ -172,16 +182,17 @@ def apply_sfx_logo_and_mask(image_bytes: bytes) -> bytes:
             if any(kw in clean_det for kw in target_keywords):
                 xs = [pt[0] for pt in bbox]
                 ys = [pt[1] for pt in bbox]
-                pad_x = max(16, int((max(xs) - min(xs)) * 0.25))
-                pad_y = max(10, int((max(ys) - min(ys)) * 0.45))
+                pad_x = max(18, int((max(xs) - min(xs)) * 0.28))
+                pad_y = max(12, int((max(ys) - min(ys)) * 0.48))
                 x1, y1 = max(0, int(min(xs)) - pad_x), max(0, int(min(ys)) - pad_y)
                 x2, y2 = min(W, int(max(xs)) + pad_x), min(H, int(max(ys)) + pad_y)
                 mask[y1:y2, x1:x2] = 255
     except Exception as ocr_err:
-        print(f"[tg_channel_bot] OCR scan warning: {ocr_err}")
+        print(f"[tg_channel_bot] OCR warning: {ocr_err}")
 
-    inpainted_bgr = cv2.inpaint(bgr_np, mask, inpaintRadius=7, flags=cv2.INPAINT_TELEA)
-    img = Image.fromarray(cv2.cvtColor(inpainted_bgr, cv2.COLOR_BGR2RGB)).convert("RGBA")
+    if np.any(mask > 0):
+        inpainted_bgr = cv2.inpaint(bgr_np, mask, inpaintRadius=7, flags=cv2.INPAINT_TELEA)
+        img = Image.fromarray(cv2.cvtColor(inpainted_bgr, cv2.COLOR_BGR2RGB)).convert("RGBA")
 
     margin = max(14, int(W * 0.022))
     badge_h = max(36, int(H * 0.062))
@@ -235,24 +246,28 @@ def fetch_channel_posts(channel: str):
         for reply_block in msg_div.select(".tgme_widget_message_reply"):
             reply_block.decompose()
 
-        if msg_div.select_one(".tgme_widget_message_voice, .tgme_widget_message_audio, audio"):
-            posts.append({"id": post_id, "skip": True})
+        # حذف کامل پست‌های دارای ویس، ویدیو یا گیف (هم فایل و هم متنشان)
+        if has_blocked_media(msg_div):
+            posts.append({"id": post_id, "skip": True, "reason": "media"})
             continue
 
         text_el = msg_div.select_one(".tgme_widget_message_text")
         raw_plain = text_el.get_text(" ") if text_el else ""
 
+        # حذف پست‌های تبلیغاتی دارای لینک ثبت‌نام یا 🔗
         if is_promo_or_ad_post(msg_div, raw_plain):
-            posts.append({"id": post_id, "skip": True})
+            posts.append({"id": post_id, "skip": True, "reason": "promo"})
             continue
 
         formatted_html = format_message_html(text_el)
         photo_url = None
-        photo_el = msg_div.select_one(".tgme_widget_message_photo_wrap")
-        if photo_el and photo_el.get("style"):
-            m = re.search(r"url\(['\"]?(https?://[^'\")]+)['\"]?\)", photo_el["style"])
+        for p_el in msg_div.select(".tgme_widget_message_photo_wrap"):
+            st = p_el.get("style", "")
+            m = re.search(r"url\(['\"]?(https?://[^'\")]+)['\"]?\)", st)
             if m:
                 photo_url = m.group(1)
+                break
+
         if not formatted_html and not photo_url:
             continue
         posts.append({"id": post_id, "html": formatted_html, "photo_url": photo_url, "skip": False})
@@ -293,27 +308,42 @@ def check_and_forward():
         return 0
     sent_count = 0
     for p in new_posts:
-        if p.get("skip"):
+        try:
+            if p.get("skip"):
+                seen.append(p["id"])
+                save_seen_tg(seen)
+                print(f"[tg_channel_bot] رد شد ({p.get('reason')}): {p['id']}")
+                continue
+
+            body_html = p["html"]
+            markup = build_smart_reply_markup(body_html)
+            footer_escaped = html.escape(FOOTER_TAGS, quote=False)
+
+            if p["photo_url"]:
+                max_len = 1024 - len(footer_escaped)
+                caption = (safe_truncate_html(body_html, max_len) + footer_escaped) if body_html else footer_escaped.strip()
+                try:
+                    send_rebranded_photo(p["photo_url"], caption, markup)
+                except Exception as img_err:
+                    print(f"[tg_channel_bot] خطا در پردازش عکس {p['id']}، ارسال به صورت متنی: {img_err}")
+                    if body_html:
+                        send_text_message(safe_truncate_html(body_html, 4096 - len(footer_escaped)) + footer_escaped, markup)
+            else:
+                if not body_html:
+                    seen.append(p["id"])
+                    save_seen_tg(seen)
+                    continue
+                max_len = 4096 - len(footer_escaped)
+                send_text_message(safe_truncate_html(body_html, max_len) + footer_escaped, markup)
+
             seen.append(p["id"])
             save_seen_tg(seen)
-            print(f"[tg_channel_bot] پست تبلیغاتی/ویس نادیده گرفته شد: {p['id']}")
+            sent_count += 1
+            print(f"[tg_channel_bot] منتشر شد: {p['id']}")
+            time.sleep(1.2)
+        except Exception as e:
+            print(f"[tg_channel_bot] خطا در پست {p['id']}: {e}")
             continue
-        body_html = p["html"]
-        markup = build_smart_reply_markup(body_html)
-        footer_escaped = html.escape(FOOTER_TAGS, quote=False)
-        if p["photo_url"]:
-            max_len = 1024 - len(footer_escaped)
-            caption = (safe_truncate_html(body_html, max_len) + footer_escaped) if body_html else footer_escaped.strip()
-            send_rebranded_photo(p["photo_url"], caption, markup)
-        else:
-            if not body_html:
-                continue
-            max_len = 4096 - len(footer_escaped)
-            send_text_message(safe_truncate_html(body_html, max_len) + footer_escaped, markup)
-        seen.append(p["id"])
-        save_seen_tg(seen)
-        sent_count += 1
-        print(f"[tg_channel_bot] منتشر شد: {p['id']}")
     return sent_count
 
 if __name__ == "__main__":
