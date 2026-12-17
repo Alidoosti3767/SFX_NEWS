@@ -149,8 +149,8 @@ def apply_sfx_logo_and_mask(image_bytes: bytes) -> bytes:
     bgr_np = cv2.cvtColor(rgb_np, cv2.COLOR_RGB2BGR)
     mask = np.zeros((H, W), dtype=np.uint8)
 
-    tl_w, tl_h = int(W * 0.28), int(H * 0.14)
-    mask[0:tl_h, 0:tl_w] = 255
+    #tl_w, tl_h = int(W * 0.28), int(H * 0.14)
+    #mask[0:tl_h, 0:tl_w] = 255
 
     y_s, y_e = int(H * 0.42), int(H * 0.75)
     roi = rgb_np[y_s:y_e, :, :]
