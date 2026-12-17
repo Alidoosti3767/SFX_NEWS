@@ -109,6 +109,8 @@ def is_promo_or_ad_post(msg_div, raw_text: str) -> bool:
         "حساب‌های قابل استفاده",
         "کد معرف",
         "لینک ثبت",
+        "کمیسیون",
+        "کش‌بک",
     )
     if any(kw in raw_text for kw in promo_keywords):
         return True
@@ -116,7 +118,7 @@ def is_promo_or_ad_post(msg_div, raw_text: str) -> bool:
     if text_el:
         for a_tag in text_el.select("a[href]"):
             href = a_tag.get("href", "").lower()
-            if href.startswith("http") and "t.me/" not in href and "telegram.me/" not in href:
+            if any(bad in href for bad in ("ref=", "aff=", "register", "signup", "partner", "ib=", "bonus")):
                 return True
     return False
 
@@ -246,7 +248,7 @@ def fetch_channel_posts(channel: str):
 
         formatted_html = format_message_html(text_el)
         photo_url = None
-        photo_el = msg_div.select_one("a.tgme_widget_message_photo_wrap")
+        photo_el = msg_div.select_one(".tgme_widget_message_photo_wrap")
         if photo_el and photo_el.get("style"):
             m = re.search(r"url\(['\"]?(https?://[^'\")]+)['\"]?\)", photo_el["style"])
             if m:
