@@ -25,6 +25,13 @@ HEADERS = {
 TG_BASE = "https://t." + "me/"
 _OCR_READER = None
 
+PROMO_LINE_PATTERNS = [
+    r"utofx", r"utotimes", r"uto\s*fx", r"یوتو\s*فاکس", r"یوتو\s*فارکس", r"یوتو\s*تایمز", r"یوتوکست",
+    r"t\.me/", r"telegram\.me/", r"@[a-z0-9_]{3,}",
+    r"عضویت در کانال", r"لینک کانال", r"کانال تلگرام ما", r"همراه ما باشید",
+    r"ثبت[\s‌]*نام", r"بونوس", r"کد معرف", r"کش[\s‌]*بک", r"بروکر"
+]
+
 def _get_ocr_reader():
     global _OCR_READER
     if _OCR_READER is None:
@@ -44,10 +51,10 @@ def save_seen_tg(ids):
         json.dump({"ids": ids[-600:]}, f, ensure_ascii=False, indent=2)
 
 def clean_brand_and_links(text: str) -> str:
-    text = text.replace("یوتوکست", "اس اف ایکس").replace("یوتوفارکس", "اس اف ایکس")
-    text = re.sub(r"\bUtoFx\b", "اس اف ایکس", text, flags=re.IGNORECASE)
+    text = re.sub(r"یوتو\s*(?:کست|فارکس|فاکس|تایمز)", "اس اف ایکس", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bUto\s*(?:Fx|Times)\b", "اس اف ایکس", text, flags=re.IGNORECASE)
     text = re.sub(r"@[A-Za-z0-9_]{3,}", "", text)
-    text = re.sub(r"https?://(?:t\.me|telegram\.me)/\S+", "", text)
+    text = re.sub(r"(?:https?://)?(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)/\S+", "", text, flags=re.IGNORECASE)
     return text
 
 def element_to_tg_html(node) -> str:
@@ -60,6 +67,17 @@ def element_to_tg_html(node) -> str:
         return chr(10)
     if name == "i" and "emoji" in (node.get("class") or []):
         return html.escape(node.get_text(), quote=False)
+
+    if name == "a":
+        href = (node.get("href") or "").lower()
+        link_text = node.get_text(" ", strip=True)
+        if any(bad in href for bad in ("t.me", "telegram.me", "utofx", "utotimes", "ref=", "aff=", "register", "signup", "bonus")):
+            return ""
+        cleaned_link_txt = clean_brand_and_links(link_text).strip()
+        if not cleaned_link_txt:
+            return ""
+        return html.escape(cleaned_link_txt, quote=False)
+
     children_html = "".join(element_to_tg_html(child) for child in node.children)
     if name in ("b", "strong"):
         return f"<b>{children_html}</b>" if children_html.strip() else children_html
@@ -75,13 +93,22 @@ def element_to_tg_html(node) -> str:
         inner = children_html.strip()
         return f"<blockquote>{inner}</blockquote>" if inner else ""
     return children_html
+
 def format_message_html(text_el) -> str:
     if not text_el:
         return ""
     raw_html = element_to_tg_html(text_el)
     lines = [line.strip() for line in raw_html.splitlines()]
-    cleaned_lines, empty_streak = [], 0
+
+    filtered_lines = []
     for ln in lines:
+        plain_ln = BeautifulSoup(ln, "html.parser").get_text().strip()
+        if plain_ln and any(re.search(pat, plain_ln, flags=re.IGNORECASE) for pat in PROMO_LINE_PATTERNS):
+            continue
+        filtered_lines.append(ln)
+
+    cleaned_lines, empty_streak = [], 0
+    for ln in filtered_lines:
         if not ln:
             empty_streak += 1
             if empty_streak <= 1:
@@ -122,7 +149,6 @@ def is_promo_or_ad_post(msg_div, raw_text: str) -> bool:
     return False
 
 def has_blocked_media(msg_div) -> bool:
-    """تشخیص ویس، فایل صوتی، ویدیو و گیف برای حذف کامل پست و متنش"""
     blocked_selectors = (
         ".tgme_widget_message_voice",
         ".tgme_widget_message_audio",
@@ -134,7 +160,6 @@ def has_blocked_media(msg_div) -> bool:
         "audio",
     )
     return any(msg_div.select_one(sel) is not None for sel in blocked_selectors)
-
 def build_smart_reply_markup(html_text: str) -> str:
     txt = html_text.lower()
     if any(w in txt for w in ("طلا", "انس", "xau", "gold")):
@@ -151,13 +176,14 @@ def build_smart_reply_markup(html_text: str) -> str:
             [{"text": btn2_text, "url": f"{TG_BASE}Hossein_sfx2"}],
         ]
     }, ensure_ascii=False)
+
 def _draw_sfx_badge(img: Image.Image, target_cx: int, target_cy: int, min_w: int = 0, min_h: int = 0) -> Image.Image:
     W, H = img.size
-    badge_h = max(36, int(H * 0.056), min_h + 10)
+    badge_h = max(34, int(H * 0.052), min_h + 8)
     circle_pad = max(4, badge_h // 10)
     c_size = badge_h - 2 * circle_pad
 
-    f_logo = bot.load_font(bot.BOLD_CANDIDATES, max(16, int(badge_h * 0.54)))
+    f_logo = bot.load_font(bot.BOLD_CANDIDATES, max(15, int(badge_h * 0.54)))
     f_sub = bot.load_font(bot.FONT_CANDIDATES, max(11, int(badge_h * 0.28)))
 
     d = ImageDraw.Draw(img)
@@ -165,7 +191,7 @@ def _draw_sfx_badge(img: Image.Image, target_cx: int, target_cy: int, min_w: int
     sub_w = d.textlength("@Hossein_sfx2", font=f_sub)
     gap_icon_sfx, gap_sfx_sep, gap_sep_sub, right_pad = max(10, badge_h // 4), max(9, badge_h // 4), max(9, badge_h // 4), max(14, badge_h // 3)
     calc_w = int(circle_pad + c_size + gap_icon_sfx + sfx_w + gap_sfx_sep + 2 + gap_sep_sub + sub_w + right_pad)
-    badge_w = max(calc_w, min_w + 16)
+    badge_w = max(calc_w, min_w + 14)
 
     margin = max(12, int(W * 0.02))
     bx1 = max(margin, min(W - margin - badge_w, target_cx - badge_w // 2))
@@ -191,74 +217,87 @@ def _draw_sfx_badge(img: Image.Image, target_cx: int, target_cy: int, min_w: int
     d.line((sep_x, by1 + circle_pad * 2, sep_x, by2 - circle_pad * 2), fill=(245, 185, 65, 180), width=1)
     d.text((sep_x + 2 + gap_sep_sub, text_y), "@Hossein_sfx2", font=f_sub, fill=(220, 228, 245, 250), anchor="lm")
     return img
+
 def apply_sfx_logo_and_mask(image_bytes: bytes) -> bytes:
-    """بدون کات کردن عکس، فقط کادر زرد t.me/UtoFx را با لوگوی SFX می‌پوشاند"""
     import cv2
     import numpy as np
 
-    img = Image.open(io.BytesIO(image_bytes)).convert("RGBA")
-    W, H = img.size
-    rgb_np = np.array(img.convert("RGB"))
-    d = ImageDraw.Draw(img)
+    pil_rgb = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+    W, H = pil_rgb.size
+    rgb_np = np.array(pil_rgb)
+    bgr_np = cv2.cvtColor(rgb_np, cv2.COLOR_RGB2BGR)
 
-    badge_cx, badge_cy = int(W * 0.14), int(H * 0.05)
+    inpaint_mask = np.zeros((H, W), dtype=np.uint8)
+    badge_cx, badge_cy = None, None
     badge_min_w, badge_min_h = 0, 0
-    found_mid_tag = False
 
-    # ۱. پیدا کردن مختصات دقیق برچسب زرد t.me/UtoFx
-    y_s, y_e = int(H * 0.45), int(H * 0.72)
-    roi = rgb_np[y_s:y_e, :, :]
-    r_ch = roi[:, :, 0].astype(np.int16)
-    g_ch = roi[:, :, 1].astype(np.int16)
-    b_ch = roi[:, :, 2].astype(np.int16)
-    yellow_badge = (r_ch > 185) & (g_ch > 145) & (b_ch < 105) & ((r_ch - b_ch) > 100)
+    r_ch = rgb_np[:, :, 0].astype(np.int16)
+    g_ch = rgb_np[:, :, 1].astype(np.int16)
+    b_ch = rgb_np[:, :, 2].astype(np.int16)
+    yellow_badge = (r_ch > 190) & (g_ch > 150) & (b_ch < 100) & ((r_ch - b_ch) > 105)
+
     if np.any(yellow_badge):
-        num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(yellow_badge.astype(np.uint8))
+        num_labels, _, stats, _ = cv2.connectedComponentsWithStats(yellow_badge.astype(np.uint8))
         for lbl in range(1, num_labels):
             bw = int(stats[lbl, cv2.CC_STAT_WIDTH])
             bh = int(stats[lbl, cv2.CC_STAT_HEIGHT])
-            if 35 <= bw <= 240 and 12 <= bh <= 55:
-                bx = int(stats[lbl, cv2.CC_STAT_LEFT])
-                by = int(stats[lbl, cv2.CC_STAT_TOP]) + y_s
-                badge_cx = bx + bw // 2
-                badge_cy = by + bh // 2
-                badge_min_w, badge_min_h = bw, bh
-                found_mid_tag = True
-                break
+            bx = int(stats[lbl, cv2.CC_STAT_LEFT])
+            by = int(stats[lbl, cv2.CC_STAT_TOP])
+            if 60 <= bw <= int(W * 0.45) and 16 <= bh <= int(H * 0.12) and (bw / max(bh, 1)) >= 2.2:
+                crop = rgb_np[max(0, by - 5):min(H, by + bh + 5), max(0, bx - 5):min(W, bx + bw + 5)]
+                try:
+                    reader = _get_ocr_reader()
+                    res = " ".join(t.lower() for _, t, _ in reader.readtext(crop))
+                    if any(k in res for k in ("t.me", "tme", "uto", "fx", "http")):
+                        badge_cx = bx + bw // 2
+                        badge_cy = by + bh // 2
+                        badge_min_w, badge_min_h = bw, bh
+                        cv2.rectangle(inpaint_mask, (max(0, bx - 4), max(0, by - 4)), (min(W, bx + bw + 4), min(H, by + bh + 4)), 255, -1)
+                        break
+                except Exception:
+                    pass
 
-    # ۲. اسکن OCR برای پوشاندن UtoTimes.com و لوگوی UtoFX
+    BRAND_PATTERNS = ("uto", "utofx", "utotimes", "t.me", "tme/", "times.com", "fx.com", "@uto")
     try:
         reader = _get_ocr_reader()
-        detections = reader.readtext(rgb_np)
+        detections = reader.readtext(rgb_np, text_threshold=0.45, low_text=0.3)
         for bbox, detected_text, conf in detections:
-            clean_det = detected_text.lower().replace(" ", "")
-            xs = [pt[0] for pt in bbox]
-            ys = [pt[1] for pt in bbox]
-            x1, y1 = max(0, int(min(xs)) - 10), max(0, int(min(ys)) - 6)
-            x2, y2 = min(W, int(max(xs)) + 10), min(H, int(max(ys)) + 6)
+            clean_det = re.sub(r"[^a-z0-9@./]", "", detected_text.lower())
+            if any(pat in clean_det for pat in BRAND_PATTERNS):
+                xs = [pt[0] for pt in bbox]
+                ys = [pt[1] for pt in bbox]
+                pad_x = max(14, int((max(xs) - min(xs)) * 0.18))
+                pad_y = max(8, int((max(ys) - min(ys)) * 0.25))
+                x1 = max(0, int(min(xs)) - pad_x)
+                y1 = max(0, int(min(ys)) - pad_y)
+                x2 = min(W, int(max(xs)) + pad_x)
+                y2 = min(H, int(max(ys)) + pad_y)
 
-            if "utotimes" in clean_det:
-                sample_col = img.getpixel((max(0, x1 - 5), max(0, y1 - 4)))
-                d.rectangle((x1, y1, x2, y2), fill=sample_col)
-            elif any(kw in clean_det for kw in ("utofx", "t.me", "tme/")):
-                if y1 < H * 0.22:
-                    d.rounded_rectangle((x1 - 4, y1 - 4, x2 + 6, y2 + 4), radius=10, fill=(16, 22, 34, 250))
-                elif not found_mid_tag:
+                if badge_cx is None and ("t.me" in clean_det or "tme/" in clean_det):
                     badge_cx = (x1 + x2) // 2
                     badge_cy = (y1 + y2) // 2
                     badge_min_w = x2 - x1
                     badge_min_h = y2 - y1
-                    found_mid_tag = True
-    except Exception:
-        pass
 
-    # ۳. نشاندن کپسول لوگو روی همان برچسب مبدا (بدون کات کردن ابعاد عکس)
-    img = _draw_sfx_badge(img, badge_cx, badge_cy, badge_min_w, badge_min_h)
+                cv2.rectangle(inpaint_mask, (x1, y1), (x2, y2), 255, -1)
+    except Exception as e:
+        print(f"[tg_channel_bot] OCR scan warning: {e}")
+
+    if np.any(inpaint_mask):
+        cleaned_bgr = cv2.inpaint(bgr_np, inpaint_mask, inpaintRadius=7, flags=cv2.INPAINT_TELEA)
+        cleaned_rgb = cv2.cvtColor(cleaned_bgr, cv2.COLOR_BGR2RGB)
+        img = Image.fromarray(cleaned_rgb).convert("RGBA")
+    else:
+        img = pil_rgb.convert("RGBA")
+
+    if badge_cx is not None and badge_cy is not None:
+        img = _draw_sfx_badge(img, badge_cx, badge_cy, badge_min_w, badge_min_h)
+    else:
+        img = _draw_sfx_badge(img, int(W * 0.16), int(H * 0.055), 0, 0)
 
     out = io.BytesIO()
     img.convert("RGB").save(out, "PNG", optimize=True)
     return out.getvalue()
-
 def fetch_channel_posts(channel: str):
     r = requests.get(f"{TG_BASE}s/{channel}", headers=HEADERS, timeout=30)
     r.raise_for_status()
@@ -271,7 +310,6 @@ def fetch_channel_posts(channel: str):
         for reply_block in msg_div.select(".tgme_widget_message_reply"):
             reply_block.decompose()
 
-        # حذف کامل پست‌های دارای ویس، ویدیو یا گیف (هم فایل و هم متنشان)
         if has_blocked_media(msg_div):
             posts.append({"id": post_id, "skip": True, "reason": "media"})
             continue
@@ -279,7 +317,6 @@ def fetch_channel_posts(channel: str):
         text_el = msg_div.select_one(".tgme_widget_message_text")
         raw_plain = text_el.get_text(" ") if text_el else ""
 
-        # حذف پست‌های تبلیغاتی دارای لینک ثبت‌نام یا 🔗
         if is_promo_or_ad_post(msg_div, raw_plain):
             posts.append({"id": post_id, "skip": True, "reason": "promo"})
             continue
