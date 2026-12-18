@@ -32,8 +32,8 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install --extra-index-url https://download.pytorch.org/whl/cpu torch torchvision
-          pip install requests beautifulsoup4 Pillow easyocr numpy
+          pip install --extra-index-url https://pytorch.org torch torchvision
+          pip install requests beautifulsoup4 Pillow opencv-python-headless easyocr numpy
 
       - name: Run tg_channel_bot
         env:
@@ -43,7 +43,7 @@ jobs:
       - name: Save seen_tg.json state
         run: |
           git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.email "41898282+github-actions[bot]@https://github.com"
           git add seen_tg.json
           git diff --staged --quiet || git commit -m "chore: update seen_tg.json"
           git push
