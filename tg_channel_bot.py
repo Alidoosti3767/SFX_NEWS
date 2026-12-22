@@ -5,6 +5,9 @@ import json
 import os
 import re
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
 import requests
 from bs4 import BeautifulSoup, NavigableString, Tag
 from PIL import Image, ImageDraw
@@ -16,6 +19,7 @@ SEEN_TG_PATH = os.path.join(HERE, "seen_tg.json")
 SOURCE_CHANNEL = os.getenv("SOURCE_TG_CHANNEL", "UtoFx").strip().lstrip("@")
 TARGET_CHAT_ID = "@Hossein_sfx2"
 FOOTER_TAGS = "\n\n🆔 @Signal_sfx\n🆔 @Hossein_sfx2"
+DAILY_MAX_POSTS = int(os.getenv("DAILY_MAX_TG_POSTS", "5"))
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36",
@@ -39,16 +43,41 @@ def _get_ocr_reader():
         _OCR_READER = easyocr.Reader(["en"], gpu=False, verbose=False)
     return _OCR_READER
 
-def load_seen_tg():
+def _today_str() -> str:
+    return datetime.now(ZoneInfo(bot.TZ_NAME)).strftime("%Y-%m-%d")
+
+def load_seen_tg_data():
+    today = _today_str()
     try:
         with open(SEEN_TG_PATH, encoding="utf-8") as f:
-            return json.load(f).get("ids", [])
+            data = json.load(f)
     except (FileNotFoundError, ValueError):
-        return []
+        data = {}
 
-def save_seen_tg(ids):
+    ids = data.get("ids", [])
+    if data.get("daily_date") != today:
+        return ids, 0
+    return ids, int(data.get("daily_count", 0))
+
+def load_seen_tg():
+    ids, _ = load_seen_tg_data()
+    return ids
+
+def save_seen_tg(ids, daily_count=None):
+    _, current_count = load_seen_tg_data()
+    if daily_count is None:
+        daily_count = current_count
     with open(SEEN_TG_PATH, "w", encoding="utf-8") as f:
-        json.dump({"ids": ids[-600:]}, f, ensure_ascii=False, indent=2)
+        json.dump(
+            {
+                "ids": ids[-600:],
+                "daily_date": _today_str(),
+                "daily_count": daily_count,
+            },
+            f,
+            ensure_ascii=False,
+            indent=2,
+        )
 
 def clean_brand_and_links(text: str) -> str:
     text = re.sub(r"یوتو\s*(?:کست|فارکس|فاکس|تایمز)", "اس اف ایکس", text, flags=re.IGNORECASE)
@@ -160,6 +189,7 @@ def has_blocked_media(msg_div) -> bool:
         "audio",
     )
     return any(msg_div.select_one(sel) is not None for sel in blocked_selectors)
+
 def build_smart_reply_markup(html_text: str) -> str:
     txt = html_text.lower()
     if any(w in txt for w in ("طلا", "انس", "xau", "gold")):
@@ -298,6 +328,7 @@ def apply_sfx_logo_and_mask(image_bytes: bytes) -> bytes:
     out = io.BytesIO()
     img.convert("RGB").save(out, "PNG", optimize=True)
     return out.getvalue()
+
 def fetch_channel_posts(channel: str):
     r = requests.get(f"{TG_BASE}s/{channel}", headers=HEADERS, timeout=30)
     r.raise_for_status()
@@ -360,20 +391,29 @@ def check_and_forward():
     posts = fetch_channel_posts(SOURCE_CHANNEL)
     if not posts:
         return 0
-    seen = load_seen_tg()
+    seen, daily_count = load_seen_tg_data()
     if not os.path.exists(SEEN_TG_PATH):
-        save_seen_tg([p["id"] for p in posts])
+        save_seen_tg([p["id"] for p in posts], 0)
         return 0
+
+    if daily_count >= DAILY_MAX_POSTS:
+        print(f"[tg_channel_bot] سقف مجاز روزانه ({DAILY_MAX_POSTS}/{DAILY_MAX_POSTS}) تکمیل شده است.")
+        return 0
+
     seen_set = set(seen)
     new_posts = [p for p in posts if p["id"] not in seen_set]
     if not new_posts:
         return 0
+
     sent_count = 0
     for p in new_posts:
+        if daily_count >= DAILY_MAX_POSTS:
+            print(f"[tg_channel_bot] به سقف روزانه {DAILY_MAX_POSTS} پست رسیدیم؛ بقیه پست‌ها متوقف شدند.")
+            break
         try:
             if p.get("skip"):
                 seen.append(p["id"])
-                save_seen_tg(seen)
+                save_seen_tg(seen, daily_count)
                 print(f"[tg_channel_bot] رد شد ({p.get('reason')}): {p['id']}")
                 continue
 
@@ -393,15 +433,16 @@ def check_and_forward():
             else:
                 if not body_html:
                     seen.append(p["id"])
-                    save_seen_tg(seen)
+                    save_seen_tg(seen, daily_count)
                     continue
                 max_len = 4096 - len(footer_escaped)
                 send_text_message(safe_truncate_html(body_html, max_len) + footer_escaped, markup)
 
             seen.append(p["id"])
-            save_seen_tg(seen)
+            daily_count += 1
+            save_seen_tg(seen, daily_count)
             sent_count += 1
-            print(f"[tg_channel_bot] منتشر شد: {p['id']}")
+            print(f"[tg_channel_bot] منتشر شد ({daily_count}/{DAILY_MAX_POSTS}): {p['id']}")
             time.sleep(1.2)
         except Exception as e:
             print(f"[tg_channel_bot] خطا در پست {p['id']}: {e}")
