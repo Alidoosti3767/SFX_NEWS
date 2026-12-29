@@ -16,13 +16,13 @@ import bot
 
 HERE = bot.HERE
 SEEN_TG_PATH = os.path.join(HERE, "seen_tg.json")
+DIGEST_FONT_PATH = os.path.join(HERE, "digest_font.ttf")
 SOURCE_CHANNEL = os.getenv("SOURCE_TG_CHANNEL", "UtoFx").strip().lstrip("@")
 TARGET_CHAT_ID = "@Hossein_sfx2"
 FOOTER_TAGS = "\n\n🆔 @Signal_sfx\n🆔 @Hossein_sfx2"
 
-# فاصله زمانی ۳ ساعت (با ۱۵ دقیقه تلورانس برای تاخیرهای احتمالی سرور گیت‌هاب)
 MIN_INTERVAL_SECONDS = 0
-MAX_ALBUM_SIZE = 10  # حداکثر مجاز تلگرام برای هر آلبوم
+MAX_ALBUM_SIZE = 10
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36",
@@ -149,8 +149,6 @@ def safe_truncate_html(html_str: str, max_len: int) -> str:
 def is_promo_or_ad_post(msg_div, raw_text: str) -> bool:
     if "🔗" in raw_text:
         return True
-
-    # فیلتر تبلیغات و لینک‌های معرفی
     promo_keywords = (
         "ثبت‌نام و فعال", "ثبت نام و فعال", "بونوس", "پشتیبانی و فعال",
         "حساب‌های قابل استفاده", "کد معرف", "لینک ثبت", "کمیسیون", "کش‌بک",
@@ -165,7 +163,6 @@ def is_promo_or_ad_post(msg_div, raw_text: str) -> bool:
         "actual:", "forecast:", "previous:",
         "نتیجه واقعی", "عدد واقعی", "میزان قبلی", "میزان پیش‌بینی", "میزان پیش بینی",
     )
-    # اگر حداقل دو مورد از این کلمات در متن باشد یا ساختار آمار اقتصادی داشته باشد، رد می‌شود
     if sum(1 for kw in data_release_keywords if kw in low_text) >= 2:
         return True
 
@@ -176,7 +173,6 @@ def is_promo_or_ad_post(msg_div, raw_text: str) -> bool:
             if any(bad in href for bad in ("ref=", "aff=", "register", "signup", "partner", "ib=", "bonus")):
                 return True
     return False
-
 
 
 def has_blocked_media(msg_div) -> bool:
@@ -313,8 +309,23 @@ def apply_sfx_logo_and_mask(image_bytes: bytes) -> bytes:
     return out.getvalue()
 
 
+def extract_clean_slide_title(html_body: str) -> str:
+    """استخراج خالصِ متن خبر جدید بدون ایموجی، کاراکتر نامرئی و باکس ریپلای قبلی"""
+    plain = BeautifulSoup(html_body, "html.parser").get_text("\n")
+    for ln in plain.splitlines():
+        cleaned_ln = re.sub(
+            r"[^\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFFa-zA-Z0-9\s\.\،\:\؛\؟\!\-\(\)\/\%\«\»]",
+            "",
+            ln,
+        )
+        cleaned_ln = re.sub(r"\s+", " ", cleaned_ln).strip()
+        if len(cleaned_ln) >= 6:
+            return cleaned_ln
+    return "خبر فوری بازارهای مالی"
+
+
 def render_text_slide(html_body: str, slide_num: int, total_slides: int, now_ir: datetime) -> bytes:
-    """ساخت اسلاید گرافیکی برای خبرهایی که عکس ندارند تا در آلبوم قرار بگیرند"""
+    """ساخت اسلاید گرافیکی با متن خالص خبر جدید"""
     W = H = 1080
     pad = 64
     bg = Image.open(bot.BG_PATH).convert("RGB")
@@ -323,19 +334,18 @@ def render_text_slide(html_body: str, slide_num: int, total_slides: int, now_ir:
     bg = bg.crop(((bg.width - W) // 2, (bg.height - H) // 2, (bg.width - W) // 2 + W, (bg.height - H) // 2 + H))
     img = bg.convert("RGBA")
 
-    # تیره کردن ملایم پس‌زمینه برای خوانایی بالا
     overlay = Image.new("RGBA", (W, H), (12, 16, 26, 195))
     img = Image.alpha_composite(img, overlay)
     d = ImageDraw.Draw(img)
 
     ac = (245, 185, 65)
+    slide_fonts = [DIGEST_FONT_PATH] + bot.BOLD_CANDIDATES
     f_sfx = bot.load_font(bot.BOLD_CANDIDATES, 26)
     f_page = bot.load_font(bot.BOLD_CANDIDATES, 24)
-    f_head = bot.load_font(bot.BOLD_CANDIDATES, 32)
-    f_body = bot.load_font(bot.BOLD_CANDIDATES, 36)
-    f_foot = bot.load_font(bot.BOLD_CANDIDATES, 22)
+    f_head = bot.load_font(slide_fonts, 32)
+    f_body = bot.load_font(slide_fonts, 36)
+    f_foot = bot.load_font(slide_fonts, 22)
 
-    # هدر اسلاید
     d.rounded_rectangle((pad, 48, pad + 130, 94), radius=22, fill=(20, 26, 40, 240), outline=(*ac, 230), width=2)
     d.text((pad + 65, 71), "SFX", font=f_sfx, fill=ac, anchor="mm")
 
@@ -344,11 +354,8 @@ def render_text_slide(html_body: str, slide_num: int, total_slides: int, now_ir:
 
     d.text((W // 2, 155), f"بسته خبری بازار  •  ساعت {now_ir.strftime('%H:%M')}", font=f_head, fill=ac, anchor="mm", direction="rtl", language="fa")
 
-    # استخراج تیتر اول از متن
-    plain = BeautifulSoup(html_body, "html.parser").get_text("\n").strip()
-    first_line = plain.splitlines()[0] if plain else "خبر فوری بازارهای مالی"
+    first_line = extract_clean_slide_title(html_body)
 
-    # شکستن متن به خطوط مناسب
     max_w = W - 2 * pad - 70
     lines, cur = [], ""
     for w in first_line.split():
@@ -376,7 +383,6 @@ def render_text_slide(html_body: str, slide_num: int, total_slides: int, now_ir:
     if slide_num < total_slides:
         d.text((W // 2, card_top + card_h + 45), "⬅️ برای مطالعه خبر بعدی ورق بزنید", font=f_foot, fill=ac, anchor="mm", direction="rtl", language="fa")
 
-    # فوتر
     d.rounded_rectangle((pad, H - 102, W - pad, H - 42), radius=16, fill=(16, 22, 34, 240), outline=(*ac, 200), width=1)
     d.text((W - pad - 24, H - 72), "تحلیل لحظه‌ای و سیگنال رایگان:", font=f_foot, fill=(235, 242, 252), anchor="rm", direction="rtl", language="fa")
     d.text((pad + 24, H - 72), "@Hossein_sfx2  |  @Signal_sfx", font=f_foot, fill=ac, anchor="lm")
@@ -395,7 +401,9 @@ def fetch_channel_posts(channel: str):
         post_id = msg_div.get("data-post", "").strip()
         if not post_id:
             continue
-        for reply_block in msg_div.select(".tgme_widget_message_reply"):
+
+        # حذف کامل بخش ریپلای خبر قبلی تا فقط متن خبر جدید باقی بماند
+        for reply_block in msg_div.select(".tgme_widget_message_reply, .tgme_widget_message_forwarded_from"):
             reply_block.decompose()
 
         if has_blocked_media(msg_div):
@@ -442,7 +450,6 @@ def send_single_post(png_bytes: bytes, caption_html: str):
 
 
 def send_album_posts(slides: list[dict]):
-    """ارسال ۲ تا ۱۰ خبر در قالب یک آلبوم ورق‌خوردنی با کپشن مجزا برای هر اسلاید"""
     api_base = "https://api." + "telegram.org/bot"
     media = []
     files = {}
@@ -477,10 +484,9 @@ def check_and_forward():
     seen, last_album_ts = load_seen_tg_data()
     if not os.path.exists(SEEN_TG_PATH):
         save_seen_tg([p["id"] for p in posts], time.time())
-        print("[tg_channel_bot] اجرای اول: پست‌های قبلی ثبت شدند. از ۳ ساعت آینده آلبوم‌ها ارسال می‌شوند.")
+        print("[tg_channel_bot] اجرای اول: پست‌های قبلی ثبت شدند.")
         return 0
 
-    # بررسی گذشت ۳ ساعت از آلبوم قبلی
     elapsed = time.time() - last_album_ts
     if last_album_ts > 0 and elapsed < MIN_INTERVAL_SECONDS:
         rem_mins = int((MIN_INTERVAL_SECONDS - elapsed) / 60)
@@ -508,7 +514,6 @@ def check_and_forward():
         save_seen_tg(seen, last_album_ts)
         return 0
 
-    # حداکثر ۱۰ خبر آخر در یک آلبوم
     batch = valid_posts[-MAX_ALBUM_SIZE:]
     total_slides = len(batch)
     now_ir = datetime.now(ZoneInfo(bot.TZ_NAME))
@@ -516,7 +521,6 @@ def check_and_forward():
 
     slides = []
     for idx, p in enumerate(batch, start=1):
-        # آماده‌سازی تصویر اسلاید
         png_bytes = None
         if p["photo_url"]:
             try:
@@ -528,7 +532,6 @@ def check_and_forward():
         if png_bytes is None:
             png_bytes = render_text_slide(p["html"], idx, total_slides, now_ir)
 
-        # آماده‌سازی کپشن اختصاصی این اسلاید
         if idx == 1 and total_slides > 1:
             header = f"🗂 <b>بسته خبری ۳ ساعته بازار ({total_slides} خبر)</b>  |  اسلاید ۱ از {total_slides}\n\n"
         elif total_slides > 1:
@@ -542,16 +545,14 @@ def check_and_forward():
 
         slides.append({"id": p["id"], "png": png_bytes, "caption": caption})
 
-    # ارسال در کانال
     try:
         if len(slides) == 1:
             send_single_post(slides[0]["png"], slides[0]["caption"])
-            print(f"[tg_channel_bot] ۱ خبر جدید به صورت تک‌پست منتشر شد.")
+            print("[tg_channel_bot] ۱ خبر جدید به صورت تک‌پست منتشر شد.")
         else:
             send_album_posts(slides)
             print(f"[tg_channel_bot] آلبوم {len(slides)} اسلایدی منتشر شد!")
 
-        # ثبت تمام پست‌های بررسی‌شده و آپدیت زمان آلبوم به الان
         for p in valid_posts:
             if p["id"] not in seen:
                 seen.append(p["id"])
