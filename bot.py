@@ -1,17 +1,6 @@
 #!/usr/bin/env python3
 """
-Nightly USD high/medium-impact news image -> Telegram channel.
-
-Usage:
-  python3 bot.py            # fetch, render, send to Telegram
-  python3 bot.py --dry      # fetch + render only (saves out.png, no send)
-  python3 bot.py --test     # render with sample data (no network)
-
-Config via environment variables (or edit the defaults below):
-  BOT_TOKEN   Telegram bot token from @BotFather
-  CHAT_ID     e.g. @signal_sfx   (bot must be an admin of the channel)
-  TZ_NAME     timezone shown on the image, default Asia/Tehran
-  DAY_OFFSET  0 = today's news, 1 = tomorrow's news (default 1, since it posts at night)
+Nightly USD high/medium-impact news image -> Telegram channel + Auto Cron-job scheduler.
 """
 import io
 import os
@@ -33,11 +22,11 @@ CHAT_ID = os.getenv("CHAT_ID", "@signal_sfx")
 TZ_NAME = os.getenv("TZ_NAME", "Asia/Tehran")
 DAY_OFFSET = int(os.getenv("DAY_OFFSET", "1"))
 CURRENCY = "USD"
-IMPACTS = {"High": (214, 48, 49), "Medium": (240, 140, 30)}  # red, orange
+IMPACTS = {"High": (214, 48, 49), "Medium": (240, 140, 30)}
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BG_PATH = os.path.join(HERE, "bg.png")
-FEED_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+FEED_URL = "https://faireconomy.media"
 
 FONT_CANDIDATES = [
     os.getenv("FONT_PATH", ""),
@@ -76,7 +65,7 @@ def fetch_events(day):
         if r.status_code == 200:
             data = r.json()
             break
-        time.sleep(15 * (attempt + 1))  # rate limited -> wait and retry
+        time.sleep(15 * (attempt + 1))
     if data is None:
         raise RuntimeError("Could not fetch calendar feed (rate limited or blocked)")
 
@@ -110,8 +99,6 @@ def sample_events(day):
 
 
 # ---------------------------------------------------------------- meanings
-# Short Persian explanation shown under each event name. Add your own lines freely:
-# key = event title in lowercase (exactly as Forex Factory writes it).
 MEANINGS = {
     "fomc economic projections": "پیش‌بینی‌های اقتصادی فدرال‌رزرو",
     "core pce price index m/m": "شاخص تورم PCE؛ معیار اصلی تورم فدرال‌رزرو",
@@ -154,7 +141,7 @@ MEANINGS = {
     "empire state manufacturing index": "شاخص تولید منطقه نیویورک",
     "philly fed manufacturing index": "شاخص تولید منطقه فیلادلفیا",
 }
-KEYWORD_MEANINGS = [  # (substring, text) checked in order if no exact match
+KEYWORD_MEANINGS = [
     ("fed chair", "سخنرانی رئیس فدرال‌رزرو؛ احتمال نوسان شدید"),
     ("fomc member", "سخنرانی عضو فدرال‌رزرو"),
     ("president", "سخنرانی رئیس‌جمهور آمریکا"),
@@ -169,14 +156,12 @@ _TRANSLATION_CACHE = {}
 
 
 def _auto_translate_event(title: str) -> str:
-    """Automatically translate unknown event titles to Persian using online translators."""
     clean_title = title.strip()
     if not clean_title:
         return ""
     if clean_title in _TRANSLATION_CACHE:
         return _TRANSLATION_CACHE[clean_title]
 
-    # Expand common calendar suffixes for cleaner Persian output
     prep = (clean_title
             .replace(" m/m", " (ماهانه)")
             .replace(" q/q", " (فصلی)")
@@ -194,7 +179,7 @@ def _auto_translate_event(title: str) -> str:
     if not translated:
         try:
             r = requests.get(
-                "https://api.mymemory.translated.net/get",
+                "https://translated.net",
                 params={"q": prep[:450], "langpair": "en|fa"},
                 timeout=12,
             ).json()
@@ -223,7 +208,7 @@ def meaning_for(title):
 # ---------------------------------------------------------------- render
 def rounded_icon(draw, x, y, color, size=26):
     draw.rounded_rectangle((x, y, x + size, y + size - 4), radius=5, fill=color)
-    draw.rectangle((x + 3, y - 3, x + 12, y + 2), fill=color)  # folder tab
+    draw.rectangle((x + 3, y - 3, x + 12, y + 2), fill=color)
 
 
 def render(events, day):
@@ -231,7 +216,6 @@ def render(events, day):
     pad = 40
     head_h, row_h = 50, 84
 
-    # background: the original image, full brightness, cover-fit
     bg = Image.open(BG_PATH).convert("RGB")
     s = max(W / bg.width, H / bg.height)
     bg = bg.resize((int(bg.width * s) + 1, int(bg.height * s) + 1), Image.LANCZOS)
@@ -244,7 +228,6 @@ def render(events, day):
     n = max(len(events), 1)
     block_h = 56 + head_h + row_h * n
 
-    # very light top scrim (fades out) only so white text stays readable
     scrim = Image.new("RGBA", img.size, (0, 0, 0, 0))
     sd = ImageDraw.Draw(scrim)
     fade_end = min(H, top + block_h + 80)
@@ -264,7 +247,6 @@ def render(events, day):
         d.text(xy, text, font=font, fill=fill, anchor=anchor,
                stroke_width=2, stroke_fill=(0, 0, 0, 255))
 
-    # title
     title = f"{day.strftime('%a')}: {day.strftime('%b')} {day.day}"
     T((left, top + 24), title, f_title)
     T((right, top + 24), f"USD  •  High / Medium  •  {TZ_NAME}", f_head, (225, 232, 245), "rm")
@@ -318,10 +300,10 @@ def render(events, day):
     return out.getvalue()
 
 
-# ---------------------------------------------------------------- telegram
+# ---------------------------------------------------------------- telegram & cron-job
 def send_photo(png, caption):
     r = requests.post(
-        f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto",
+        f"https://telegram.org{BOT_TOKEN}/sendPhoto",
         data={"chat_id": CHAT_ID, "caption": caption},
         files={"photo": ("news.png", png, "image/png")},
         timeout=60,
@@ -329,9 +311,55 @@ def send_photo(png, caption):
     r.raise_for_status()
 
 
+def sync_cronjob_schedule(events, day):
+    """تنظیم خودکار cron-job.org برای اجرای دقیق ۳۰ و ۵۵ ثانیه بعد از هر خبر فردا"""
+    api_key = os.getenv("CRONJOB_API_KEY", "").strip()
+    job_id = os.getenv("CRONJOB_ID", "").strip()
+    if not api_key or not job_id:
+        print("CRONJOB_API_KEY or CRONJOB_ID not set; skipping cron-job sync.")
+        return
+
+    hours = sorted({e["dt"].hour for e in events})
+    minutes = sorted({e["dt"].minute for e in events})
+
+    if not hours:
+        payload = {"job": {"enabled": False}}
+    else:
+        payload = {
+            "job": {
+                "enabled": True,
+                "schedule": {
+                    "timezone": TZ_NAME,
+                    "expiresAt": 0,
+                    "hours": hours,
+                    "mdays": [day.day],
+                    "minutes": minutes,
+                    "months": [day.month],
+                    "wdays": [-1],
+                    "seconds": [30, 55],
+                },
+            }
+        }
+
+    try:
+        r = requests.patch(
+            f"https://cron-job.org{job_id}",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=20,
+        )
+        r.raise_for_status()
+        print(f"Cron-job updated for {day}: hours={hours}, mins={minutes}, secs=[30, 55]")
+    except Exception as ex:
+        print("Failed to update cron-job:", ex)
+
+
 def main():
     tz = ZoneInfo(TZ_NAME)
-    if "--date" in sys.argv:  # e.g. python bot.py --dry --date 2026-12-04
+    if "--date" in sys.argv:
         y, m, d_ = map(int, sys.argv[sys.argv.index("--date") + 1].split("-"))
         day = datetime(y, m, d_).date()
     else:
@@ -345,6 +373,7 @@ def main():
         for e in events:
             print(f"  {e['dt']:%H:%M}  {e['impact']:<6}  {e['title']}  "
                   f"forecast={e['forecast'] or '-'}  previous={e['previous'] or '-'}")
+        sync_cronjob_schedule(events, day)
         if not events:
             print(f"No USD high/medium news on {day}; nothing posted.")
             return
