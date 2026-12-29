@@ -1,31 +1,13 @@
 #!/usr/bin/env python3
 """
 Posts the ACTUAL value of red/orange USD events to the channel as soon as it is
-published on Forex Factory (same look as the nightly table).
-
-Modes:
-  --watch   (main mode) read today's schedule, sleep until each release, then poll every ~30 s and post
-  --relay-post FILE   render + send the events saved in FILE (data/relay/*.json), sent there by the PC agent
-  --probe   show what the site/feed returns (nothing sent, no state)
-  --check   find newly released events, write pending_actuals.json, set GITHUB_OUTPUT new=true/false
-  --post    render + send pending events, then remember them
-  --test    render a sample image from fake data (no network) -> actuals_preview.png
-
-Environment:
-  BOT_TOKEN, CHAT_ID    Telegram (same as the other bots)
-  ACTUAL_SOURCE         auto (default) | page | feed
-  TEST_LATEST=true      --check: treat the latest released event as new (test)
-  TEST_DAY=YYYY-MM-DD   --check: which day to look at when testing (default: today)
-  WATCH_MAX_MINUTES     --watch: how long one run may last (default 335)
-  WATCH_POLL_SECONDS    --watch: polling interval around a release (default 30)
-  schedule.json         mode auto|manual, times ["17:05",...] (Tehran), window_minutes; edited by the phone app
+published on Forex Factory (via Cloudflare Worker, no PC or Playwright needed).
 """
 import io
 import json
 import os
 import re
 import sys
-import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -33,24 +15,24 @@ import requests
 from PIL import Image, ImageDraw
 
 import bot
-from news_bot import HEADERS, classify, fetch_html, set_output
+from news_bot import HEADERS, classify, set_output
 
 HERE = bot.HERE
 STATE_PATH = os.path.join(HERE, "released.json")
 PENDING_PATH = os.path.join(HERE, "pending_actuals.json")
-SOURCE = os.getenv("ACTUAL_SOURCE", "auto")
+CF_WORKER_URL = os.getenv("CF_WORKER_URL", "").strip().rstrip("/")
 WANTED = ("High", "Medium")
 ROWS_PER_IMAGE = 5
 
-
 # ------------------------------------------------------------ data sources
-def day_url(day):
-    return f"https://www.forexfactory.com/calendar?day={day.strftime('%b').lower()}{day.day}.{day.year}"
-
+def fetch_via_cloudflare(day):
+    day_str = f"{day.strftime('%b').lower()}{day.day}.{day.year}"
+    r = requests.get(f"{CF_WORKER_URL}?day={day_str}", headers=HEADERS, timeout=30)
+    r.raise_for_status()
+    return r.text
 
 def _txt(el):
     return el.get_text(" ", strip=True) if el is not None else ""
-
 
 def parse_calendar_page(html, day):
     """Rows of the Forex Factory calendar page for one day."""
@@ -82,34 +64,6 @@ def parse_calendar_page(html, day):
         })
     return events
 
-
-def fetch_feed_events(days):
-    r = requests.get(bot.FEED_URL, headers=HEADERS, timeout=30)
-    if r.status_code != 200:
-        raise RuntimeError(f"Feed returned HTTP {r.status_code}")
-    data = r.json()
-    if not any("actual" in e for e in data):
-        raise RuntimeError("The feed has no 'actual' field")
-    tz = ZoneInfo(bot.TZ_NAME)
-    events, counts = [], {}
-    for e in data:
-        d = datetime.fromisoformat(e["date"]).astimezone(tz).date()
-        if d not in days:
-            continue
-        counts[e["title"]] = counts.get(e["title"], 0) + 1
-        events.append({
-            "key": f"{d.isoformat()}|{e['country']}|{e['title']}|{counts[e['title']]}",
-            "currency": e["country"],
-            "title": e["title"],
-            "impact": {"High": "High", "Medium": "Medium", "Low": "Low"}.get(e.get("impact")),
-            "actual": (e.get("actual") or "").strip(),
-            "forecast": (e.get("forecast") or "").strip(),
-            "previous": (e.get("previous") or "").strip(),
-            "trend": None,
-        })
-    return events
-
-
 def days_to_check():
     test_day = os.getenv("TEST_DAY", "").strip()
     if test_day:
@@ -117,27 +71,20 @@ def days_to_check():
         return [datetime(y, m, d).date()]
     now = datetime.now(timezone.utc)
     days = [now.date()]
-    if now.hour < 6:  # events just after midnight may still be listed under yesterday
+    if now.hour < 6:
         days.append(now.date() - timedelta(days=1))
     return days
 
-
 def get_events():
+    if not CF_WORKER_URL:
+        raise RuntimeError("CF_WORKER_URL secret is not set in GitHub Actions")
     days = days_to_check()
-    if SOURCE in ("auto", "page"):
-        try:
-            events = []
-            for d in days:
-                events += parse_calendar_page(fetch_html(day_url(d)), d)
-            if events:
-                return events, "page"
-            print("Calendar page parsed but 0 events found.")
-        except Exception as e:
-            print("Calendar page failed:", e)
-        if SOURCE == "page":
-            raise RuntimeError("Calendar page unavailable")
-    return fetch_feed_events(days), "feed"
-
+    events = []
+    for d in days:
+        events += parse_calendar_page(fetch_via_cloudflare(d), d)
+    if events:
+        return events, "cloudflare"
+    raise RuntimeError("Cloudflare proxy returned 0 events")
 
 # ------------------------------------------------------------ state
 def load_state():
@@ -147,11 +94,9 @@ def load_state():
     except (FileNotFoundError, ValueError):
         return []
 
-
 def save_state(keys):
     with open(STATE_PATH, "w", encoding="utf-8") as f:
         json.dump({"keys": keys[-800:]}, f)
-
 
 # ------------------------------------------------------------ helpers
 def to_num(s):
@@ -162,7 +107,6 @@ def to_num(s):
     suffix = s[m.end():m.end() + 1].upper()
     return val * {"K": 1e3, "M": 1e6, "B": 1e9, "T": 1e12}.get(suffix, 1)
 
-
 def compare_text(ev):
     a, f = to_num(ev["actual"]), to_num(ev["forecast"]) if ev["forecast"] else None
     if a is None or f is None:
@@ -170,7 +114,6 @@ def compare_text(ev):
     if abs(a - f) < 1e-9:
         return "مطابق پیش‌بینی"
     return "بالاتر از پیش‌بینی ▲" if a > f else "پایین‌تر از پیش‌بینی ▼"
-
 
 def build_caption(events):
     lines = ["✅ نتیجه‌ی واقعی منتشر شد"]
@@ -181,7 +124,6 @@ def build_caption(events):
         cmp = compare_text(ev)
         lines.append("\n".join([head, detail] + ([cmp] if cmp else [])))
     return "\n\n".join(lines)[:1000]
-
 
 # ------------------------------------------------------------ render
 def render_actuals(events):
@@ -267,7 +209,6 @@ def render_actuals(events):
     img.convert("RGB").save(out, "PNG", optimize=True)
     return out.getvalue()
 
-
 # ------------------------------------------------------------ modes
 def run_probe():
     events, src = get_events()
@@ -276,18 +217,7 @@ def run_probe():
     for e in wanted[:12]:
         print(f"  [{e['impact']:6}] {e['title'][:40]:40} actual={e['actual'] or '-':8} "
               f"forecast={e['forecast'] or '-':8} previous={e['previous'] or '-'} trend={e['trend']}")
-    if src == "page":
-        try:
-            from bs4 import BeautifulSoup
-            html = fetch_html(day_url(days_to_check()[0]))
-            rows = BeautifulSoup(html, "html.parser").select("tr.calendar__row")[:2]
-            print("\n--- raw HTML of the first 2 calendar rows (for debugging) ---")
-            for r in rows:
-                print(str(r)[:1500], "\n")
-        except Exception as e:
-            print("raw dump failed:", e)
     return 0 if events else 1
-
 
 def run_check():
     events, src = get_events()
@@ -313,9 +243,7 @@ def run_check():
     set_output("new", "true" if pending else "false")
     return 0
 
-
 def post_events(events, keys):
-    """Render + send events (in chunks); returns the updated list of posted keys."""
     for i in range(0, len(events), ROWS_PER_IMAGE):
         chunk = events[i:i + ROWS_PER_IMAGE]
         bot.send_photo(render_actuals(chunk), build_caption(chunk))
@@ -324,212 +252,11 @@ def post_events(events, keys):
         print("Posted:", ", ".join(e["title"] for e in chunk))
     return keys
 
-
 def run_post():
     with open(PENDING_PATH, encoding="utf-8") as f:
         pending = json.load(f)
     post_events(pending, load_state())
     return 0
-
-
-def fetch_schedule():
-    """[{'title','dt'}] of USD red/orange events from the calendar feed, or None if unavailable."""
-    try:
-        r = requests.get(bot.FEED_URL, headers=HEADERS, timeout=30)
-        if r.status_code != 200:
-            raise RuntimeError(f"HTTP {r.status_code}")
-        out = []
-        for e in r.json():
-            if e.get("country") != bot.CURRENCY or e.get("impact") not in WANTED:
-                continue
-            out.append({"title": e["title"], "dt": datetime.fromisoformat(e["date"])})
-        out.sort(key=lambda x: x["dt"])
-        return out
-    except Exception as ex:
-        print("Schedule unavailable:", ex)
-        return None
-
-
-CONFIG_PATH = os.path.join(HERE, "schedule.json")
-
-
-def _parse_times(raw):
-    out = set()
-    for item in raw or []:
-        m = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*", str(item))
-        if m and int(m.group(1)) < 24 and int(m.group(2)) < 60:
-            out.add((int(m.group(1)), int(m.group(2))))
-    return sorted(out)
-
-
-def load_config():
-    """schedule.json (edited from the phone app): mode auto|manual, times 'HH:MM' (Tehran), window_minutes."""
-    data = None
-    repo = os.getenv("GITHUB_REPOSITORY")
-    if repo:  # newest version straight from the repo, so edits apply while the job is running
-        try:
-            r = requests.get(f"https://raw.githubusercontent.com/{repo}/main/schedule.json?t={int(time.time())}",
-                             headers=HEADERS, timeout=15)
-            if r.status_code == 200:
-                data = r.json()
-        except Exception:
-            pass
-    if data is None:
-        try:
-            with open(CONFIG_PATH, encoding="utf-8") as f:
-                data = json.load(f)
-        except Exception:
-            data = {}
-    mode = data.get("mode") if data.get("mode") in ("auto", "manual") else "auto"
-    try:
-        window = min(max(int(data.get("window_minutes", 10)), 3), 30)
-    except (TypeError, ValueError):
-        window = 10
-    return {"mode": mode, "times": _parse_times(data.get("times")), "window": window}
-
-
-def manual_windows(times, window_min, t, tz):
-    """[(start, end)] check windows around the user's times (yesterday/today/tomorrow), not yet over."""
-    base = t.astimezone(tz).date()
-    wins = []
-    for off in (-1, 0, 1):
-        d = base + timedelta(days=off)
-        for h, m in times:
-            start = datetime(d.year, d.month, d.day, h, m, tzinfo=tz)
-            wins.append((start - timedelta(seconds=15), start + timedelta(minutes=window_min)))
-    return sorted(w for w in wins if w[1] >= t)
-
-
-def run_watch(now_fn=None, sleep_fn=None, baseline=True):
-    """Auto mode: sleep until each scheduled release. Manual mode: check only around the user's own times."""
-    now_fn = now_fn or (lambda: datetime.now(timezone.utc))
-    sleep_fn = sleep_fn or time.sleep
-    tz = ZoneInfo(bot.TZ_NAME)
-    limit = timedelta(minutes=float(os.getenv("WATCH_MAX_MINUTES", "335")))
-    poll = int(os.getenv("WATCH_POLL_SECONDS", "30"))
-    before, after = timedelta(seconds=45), timedelta(minutes=20)
-    deadline = now_fn() + limit
-
-    cfg, cfg_at = load_config(), now_fn()
-    print(f"Mode: {cfg['mode']}   times: {[f'{h:02d}:{m:02d}' for h, m in cfg['times']]}   window: {cfg['window']} min")
-
-    sched = fetch_schedule()
-    if sched is not None:
-        t0 = now_fn()
-        sched = [s for s in sched if s["dt"] >= t0 - after]
-        ordinals = {}
-        for s in sched:  # n-th occurrence of the same title among the remaining events
-            s["ordinal"] = ordinals.get(s["title"], 0)
-            ordinals[s["title"]] = s["ordinal"] + 1
-        print(f"Calendar schedule: {len(sched)} upcoming red/orange {bot.CURRENCY} events.")
-
-    # baseline: results already out when we start are not posted, to avoid old news
-    # (manual mode only does this on the very first run; later it posts everything not yet sent at your check time)
-    keys = load_state()
-    done = set(keys)
-    first_run = not os.path.exists(STATE_PATH)
-    if baseline and (cfg["mode"] == "auto" or first_run):
-        recent = set()
-        if sched is not None and cfg["mode"] == "auto":
-            t0 = now_fn()
-            recent = {s["title"] for s in sched if t0 - after <= s["dt"] <= t0}
-        events, _ = get_events()
-        baseline = [e["key"] for e in events
-                    if e["currency"] == bot.CURRENCY and e["impact"] in WANTED and e["actual"]
-                    and e["title"] not in recent and e["key"] not in done]
-        if baseline:
-            keys += baseline
-            done.update(baseline)
-            save_state(keys)
-            print(f"Baseline: {len(baseline)} already-released events recorded (not posted).")
-
-    posted_counts = {}
-    announced = None
-    finished_wins, win_posted, win_quiet = set(), set(), {}
-    while now_fn() < deadline:
-        t = now_fn()
-        if (t - cfg_at).total_seconds() >= 60:  # pick up edits made from the phone app
-            cfg, cfg_at = load_config(), t
-
-        if cfg["mode"] == "manual":
-            if not cfg["times"]:
-                print("Manual mode but no times set. Done.")
-                break
-            wins = [w for w in manual_windows(cfg["times"], cfg["window"], t, tz) if w[0] not in finished_wins]
-            active = [w for w in wins if w[0] <= t <= w[1]]
-            if not active:
-                nxt = min(a for a, b in wins if a > t)
-                if announced != nxt:
-                    print(f"Waiting for {(nxt + timedelta(seconds=15)).astimezone(tz):%a %H:%M} ({tz.key}).")
-                    announced = nxt
-                sleep_fn(max(min((nxt - t).total_seconds(), 60), 1))
-                continue
-            cur_win = active[0][0]
-            interval = poll
-        elif sched is not None:
-            remaining = [s for s in sched
-                         if t <= s["dt"] + after and posted_counts.get(s["title"], 0) <= s["ordinal"]]
-            if not remaining:
-                print("No more events to wait for. Done.")
-                break
-            if not any(s["dt"] - before <= t for s in remaining):
-                nxt = min(s["dt"] for s in remaining)
-                wait = (nxt - t - before).total_seconds()
-                if t + timedelta(seconds=wait) >= deadline:
-                    print(f"Next event ({nxt.astimezone(tz):%H:%M}) is beyond this run's limit. Exiting.")
-                    break
-                if announced != nxt:
-                    print(f"Sleeping until {nxt.astimezone(tz):%H:%M} ({tz.key}), {wait / 60:.0f} min from now.")
-                    announced = nxt
-                sleep_fn(max(min(wait, 120), 1))  # short naps so a mode/time change from the app is noticed
-                continue
-            interval = poll
-        else:
-            interval = 60  # no schedule available: just poll steadily
-
-        try:
-            events, _ = get_events()
-        except Exception as ex:
-            print("Poll failed:", ex)
-            sleep_fn(interval)
-            continue
-        keys = load_state()          # something may have been sent meanwhile (e.g. by the "send now" button)
-        done = set(keys)
-        new = [e for e in events if e["currency"] == bot.CURRENCY and e["impact"] in WANTED
-               and e["actual"] and e["key"] not in done]
-        if new:
-            keys = post_events(new, keys)
-            done.update(e["key"] for e in new)
-            for e in new:
-                posted_counts[e["title"]] = posted_counts.get(e["title"], 0) + 1
-        if cfg["mode"] == "manual":
-            if new:
-                win_posted.add(cur_win)
-                win_quiet[cur_win] = 0
-            else:
-                win_quiet[cur_win] = win_quiet.get(cur_win, 0) + 1
-                if cur_win in win_posted and win_quiet[cur_win] >= 3:
-                    finished_wins.add(cur_win)  # results sent and nothing new for ~90 s: skip the rest of this window
-        sleep_fn(interval)
-    return 0
-
-
-def run_relay_post(path):
-    """Send the events a PC agent saved in the repo (data/relay/*.json), then delete the file."""
-    rel = os.path.normpath(path).replace("\\", "/")
-    if not rel.startswith("data/relay/") or ".." in rel:
-        print("Refusing to read a file outside data/relay/:", path)
-        return 1
-    full = os.path.join(HERE, rel)
-    with open(full, encoding="utf-8") as f:
-        events = json.load(f)["events"]
-    for i in range(0, len(events), ROWS_PER_IMAGE):
-        chunk = events[i:i + ROWS_PER_IMAGE]
-        bot.send_photo(render_actuals(chunk), build_caption(chunk))
-        print("Posted:", ", ".join(e["title"] for e in chunk))
-    os.remove(full)
-    return 0
-
 
 def run_test():
     sample = [
@@ -546,11 +273,8 @@ def run_test():
     print("Saved actuals_preview.png")
     return 0
 
-
 if __name__ == "__main__":
-    if "--relay-post" in sys.argv:
-        sys.exit(run_relay_post(sys.argv[sys.argv.index("--relay-post") + 1]))
-    modes = {"--watch": run_watch, "--probe": run_probe, "--check": run_check, "--post": run_post, "--test": run_test}
+    modes = {"--probe": run_probe, "--check": run_check, "--post": run_post, "--test": run_test}
     for flag, fn in modes.items():
         if flag in sys.argv:
             sys.exit(fn())

@@ -21,6 +21,7 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "8999597230:AAGA3kpPitse-28kuWWTwlPW-9yLL0zkQ
 CHAT_ID = os.getenv("CHAT_ID", "@signal_sfx")
 TZ_NAME = os.getenv("TZ_NAME", "Asia/Tehran")
 DAY_OFFSET = int(os.getenv("DAY_OFFSET", "1"))
+CF_WORKER_URL = os.getenv("CF_WORKER_URL", "").strip().rstrip("/")
 CURRENCY = "USD"
 IMPACTS = {"High": (214, 48, 49), "Medium": (240, 140, 30)}
 
@@ -47,25 +48,30 @@ BOLD_CANDIDATES = [
     "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
 ]
 
-
 def load_font(cands, size):
     for p in cands:
         if p and os.path.exists(p):
             return ImageFont.truetype(p, size)
     return ImageFont.load_default()
 
-
 # ---------------------------------------------------------------- data
 def fetch_events(day):
     """Return USD High/Medium events for the given date (in TZ_NAME)."""
     tz = ZoneInfo(TZ_NAME)
     data = None
+    urls = [f"{CF_WORKER_URL}?feed=1", FEED_URL] if CF_WORKER_URL else [FEED_URL]
+
     for attempt in range(4):
-        r = requests.get(FEED_URL, timeout=30, headers={"User-Agent": "Mozilla/5.0"})
-        if r.status_code == 200:
-            data = r.json()
-            break
-        time.sleep(15 * (attempt + 1))
+        target = urls[attempt % len(urls)]
+        try:
+            r = requests.get(target, timeout=30, headers={"User-Agent": "Mozilla/5.0"})
+            if r.status_code == 200:
+                data = r.json()
+                break
+        except Exception as e:
+            print(f"Fetch attempt {attempt + 1} failed: {e}")
+        time.sleep(5 * (attempt + 1))
+
     if data is None:
         raise RuntimeError("Could not fetch calendar feed (rate limited or blocked)")
 
@@ -86,7 +92,6 @@ def fetch_events(day):
     out.sort(key=lambda x: x["dt"])
     return out
 
-
 def sample_events(day):
     tz = ZoneInfo(TZ_NAME)
     mk = lambda h, m: datetime(day.year, day.month, day.day, h, m, tzinfo=tz)
@@ -96,7 +101,6 @@ def sample_events(day):
         {"dt": mk(16, 0), "title": "ISM Services PMI", "impact": "Medium", "forecast": "54.6", "previous": "54.5"},
         {"dt": mk(16, 0), "title": "Fed Chair Powell Speaks", "impact": "High", "forecast": "", "previous": ""},
     ]
-
 
 # ---------------------------------------------------------------- meanings
 MEANINGS = {
@@ -154,7 +158,6 @@ KEYWORD_MEANINGS = [
 
 _TRANSLATION_CACHE = {}
 
-
 def _auto_translate_event(title: str) -> str:
     clean_title = title.strip()
     if not clean_title:
@@ -194,7 +197,6 @@ def _auto_translate_event(title: str) -> str:
         _TRANSLATION_CACHE[clean_title] = translated
     return translated
 
-
 def meaning_for(title):
     t = title.strip().lower()
     if t in MEANINGS:
@@ -204,12 +206,10 @@ def meaning_for(title):
             return text
     return _auto_translate_event(title)
 
-
 # ---------------------------------------------------------------- render
 def rounded_icon(draw, x, y, color, size=26):
     draw.rounded_rectangle((x, y, x + size, y + size - 4), radius=5, fill=color)
     draw.rectangle((x + 3, y - 3, x + 12, y + 2), fill=color)
-
 
 def render(events, day):
     W = H = 1080
@@ -299,7 +299,6 @@ def render(events, day):
     img.convert("RGB").save(out, "PNG", optimize=True)
     return out.getvalue()
 
-
 # ---------------------------------------------------------------- telegram & cron-job
 def send_photo(png, caption):
     r = requests.post(
@@ -309,7 +308,6 @@ def send_photo(png, caption):
         timeout=60,
     )
     r.raise_for_status()
-
 
 def sync_cronjob_schedule(events, day):
     """تنظیم خودکار cron-job.org برای اجرای دقیق ۳۰ و ۵۵ ثانیه بعد از هر خبر فردا"""
@@ -352,10 +350,9 @@ def sync_cronjob_schedule(events, day):
             timeout=20,
         )
         r.raise_for_status()
-        print(f"Cron-job updated for {day}: hours={hours}, mins={minutes}, secs=[30, 55]")
+        print(f"Cron-job synced for {day}: hours={hours}, mins={minutes}, secs=[30, 55]")
     except Exception as ex:
         print("Failed to update cron-job:", ex)
-
 
 def main():
     tz = ZoneInfo(TZ_NAME)
@@ -388,7 +385,6 @@ def main():
     caption = f"📅 USD high/medium impact news – {day.strftime('%A, %b %d')}"
     send_photo(png, caption)
     print("Posted.")
-
 
 if __name__ == "__main__":
     main()
