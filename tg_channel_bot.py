@@ -152,9 +152,12 @@ def is_promo_or_ad_post(msg_div, raw_text: str) -> bool:
     promo_keywords = (
         "ثبت‌نام و فعال", "ثبت نام و فعال", "بونوس", "پشتیبانی و فعال",
         "حساب‌های قابل استفاده", "کد معرف", "لینک ثبت", "کمیسیون", "کش‌بک",
+        "قطب‌نمای بازار", "قطب نمای بازار", "مهم‌ترین اتفاقات نیمه اول", "مهمترین اتفاقات نیمه اول",
+        "مهم‌ترین اتفاقات نیمه دوم", "مهمترین اتفاقات نیمه دوم",
     )
     if any(kw in raw_text for kw in promo_keywords):
         return True
+
 
     low_text = raw_text.lower()
     data_release_keywords = (
