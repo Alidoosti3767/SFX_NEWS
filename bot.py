@@ -27,7 +27,7 @@ IMPACTS = {"High": (214, 48, 49), "Medium": (240, 140, 30)}
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BG_PATH = os.path.join(HERE, "bg.png")
-FEED_URL = "https://faireconomy.media"
+FEED_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
 
 FONT_CANDIDATES = [
     os.getenv("FONT_PATH", ""),
@@ -68,6 +68,8 @@ def fetch_events(day):
             if r.status_code == 200:
                 data = r.json()
                 break
+            else:
+                print(f"Attempt {attempt + 1} returned status {r.status_code}")
         except Exception as e:
             print(f"Fetch attempt {attempt + 1} failed: {e}")
         time.sleep(5 * (attempt + 1))
@@ -182,7 +184,7 @@ def _auto_translate_event(title: str) -> str:
     if not translated:
         try:
             r = requests.get(
-                "https://translated.net",
+                "https://api.mymemory.translated.net/get",
                 params={"q": prep[:450], "langpair": "en|fa"},
                 timeout=12,
             ).json()
@@ -302,7 +304,7 @@ def render(events, day):
 # ---------------------------------------------------------------- telegram & cron-job
 def send_photo(png, caption):
     r = requests.post(
-        f"https://telegram.org{BOT_TOKEN}/sendPhoto",
+        f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto",
         data={"chat_id": CHAT_ID, "caption": caption},
         files={"photo": ("news.png", png, "image/png")},
         timeout=60,
@@ -341,7 +343,7 @@ def sync_cronjob_schedule(events, day):
 
     try:
         r = requests.patch(
-            f"https://cron-job.org{job_id}",
+            f"https://api.cron-job.org/jobs/{job_id}",
             headers={
                 "Authorization": f"Bearer {api_key}",
                 "Content-Type": "application/json",
