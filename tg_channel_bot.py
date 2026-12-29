@@ -20,9 +20,9 @@ DIGEST_FONT_PATH = os.path.join(HERE, "digest_font.ttf")
 CUSTOM_BG_PATH = os.path.join(HERE, "bg_digest (2).png")
 SOURCE_CHANNEL = os.getenv("SOURCE_TG_CHANNEL", "UtoFx").strip().lstrip("@")
 TARGET_CHAT_ID = "@News_Sfx"
-FOOTER_TAGS = "\n\n🆔 @News_Sfx\n🆔 @News_Sfx"
+FOOTER_TAGS = "\n\n🆔 @Signal_sfx\n🆔 @News_Sfx"
 
-MIN_INTERVAL_SECONDS = 0
+MIN_INTERVAL_SECONDS = (3 * 3600) - 300
 MAX_ALBUM_SIZE = 10
 
 HEADERS = {
@@ -34,7 +34,7 @@ TG_BASE = "https://t." + "me/"
 _OCR_READER = None
 
 PROMO_LINE_PATTERNS = [
-    r"utofx", r"utotimes", r"uto\s*fx", r"یوتو\s*فاکس", r"یوتو\s*فارکس", r"یوتو\s*تایمز", r"یوتوکست",
+    r"utofx", r"utotimes", r"uto\s*fx", r"یوتو\s*فاکس", r"یوتو\s*فارکس", r"یوتو\s*تایمز",
     r"t\.me/", r"telegram\.me/", r"@[a-z0-9_]{3,}",
     r"عضویت در کانال", r"لینک کانال", r"کانال تلگرام ما", r"همراه ما باشید",
     r"ثبت[\s‌]*نام", r"بونوس", r"کد معرف", r"کش[\s‌]*بک", r"بروکر"
@@ -75,8 +75,8 @@ def save_seen_tg(ids, last_album_ts):
         )
 
 def clean_brand_and_links(text: str) -> str:
-    text = re.sub(r"یوتو\s*(?:کست|فارکس|فاکس|تایمز)", "اس اف ایکس", text, flags=re.IGNORECASE)
-    text = re.sub(r"\bUto\s*(?:Fx|Times)\b", "اس اف ایکس", text, flags=re.IGNORECASE)
+    text = re.sub(r"یوتو\s*(?:کست|فارکس|فاکس|تایمز)(?:\s*\.\.\.)?", "اس اف ایکس نیوز", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bUto\s*(?:Fx|Times)\b", "اس اف ایکس نیوز", text, flags=re.IGNORECASE)
     text = re.sub(r"@[A-Za-z0-9_]{3,}", "", text)
     text = re.sub(r"(?:https?://)?(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)/\S+", "", text, flags=re.IGNORECASE)
     return text
@@ -125,6 +125,9 @@ def format_message_html(text_el) -> str:
     filtered_lines = []
     for ln in lines:
         plain_ln = BeautifulSoup(ln, "html.parser").get_text().strip()
+        if "اس اف ایکس نیوز" in plain_ln and "🎙" in plain_ln:
+            filtered_lines.append("| 🎙 اس اف ایکس نیوز")
+            continue
         if plain_ln and any(re.search(pat, plain_ln, flags=re.IGNORECASE) for pat in PROMO_LINE_PATTERNS):
             continue
         filtered_lines.append(ln)
@@ -244,6 +247,7 @@ def _draw_sfx_badge(img: Image.Image, target_cx: int, target_cy: int, min_w: int
     return img
 
 def apply_sfx_logo_and_mask(image_bytes: bytes) -> bytes:
+    """اسکن سراسری کل تصویر با زوم و تقویت کنتراست (بدون وابستگی به رنگ) برای یافتن دقیق آیدی مبدا"""
     import cv2
     import numpy as np
 
@@ -256,65 +260,75 @@ def apply_sfx_logo_and_mask(image_bytes: bytes) -> bytes:
     badge_cx, badge_cy = None, None
     badge_min_w, badge_min_h = 0, 0
 
-    r_ch = rgb_np[:, :, 0].astype(np.int16)
-    g_ch = rgb_np[:, :, 1].astype(np.int16)
-    b_ch = rgb_np[:, :, 2].astype(np.int16)
-    yellow_badge = (r_ch > 190) & (g_ch > 150) & (b_ch < 100) & ((r_ch - b_ch) > 105)
+    BRAND_PATTERNS = ("uto", "utofx", "utotimes", "t.me", "tme", "times.com", "fx.com", "@uto")
 
-    if np.any(yellow_badge):
-        num_labels, _, stats, _ = cv2.connectedComponentsWithStats(yellow_badge.astype(np.uint8))
-        for lbl in range(1, num_labels):
-            bw = int(stats[lbl, cv2.CC_STAT_WIDTH])
-            bh = int(stats[lbl, cv2.CC_STAT_HEIGHT])
-            bx = int(stats[lbl, cv2.CC_STAT_LEFT])
-            by = int(stats[lbl, cv2.CC_STAT_TOP])
-            if 60 <= bw <= int(W * 0.45) and 16 <= bh <= int(H * 0.12) and (bw / max(bh, 1)) >= 2.2:
-                crop = rgb_np[max(0, by - 5):min(H, by + bh + 5), max(0, bx - 5):min(W, bx + bw + 5)]
-                try:
-                    reader = _get_ocr_reader()
-                    res = " ".join(t.lower() for _, t, _ in reader.readtext(crop))
-                    if any(k in res for k in ("t.me", "tme", "uto", "fx", "http")):
-                        badge_cx = bx + bw // 2
-                        badge_cy = by + bh // 2
-                        badge_min_w, badge_min_h = bw, bh
-                        cv2.rectangle(inpaint_mask, (max(0, bx - 4), max(0, by - 4)), (min(W, bx + bw + 4), min(H, by + bh + 4)), 255, -1)
-                        break
-                except Exception:
-                    pass
+    # تقویت کنتراست تصویر با CLAHE تا نوشته‌های ریز یا کم‌کنتراست روی هر رنگی کاملاً خوانا شوند
+    lab = cv2.cvtColor(bgr_np, cv2.COLOR_BGR2LAB)
+    l_ch, a_ch, b_lab = cv2.split(lab)
+    clahe = cv2.createCLAHE(clipLimit=3.5, tileGridSize=(8, 8))
+    enhanced_rgb = cv2.cvtColor(cv2.merge((clahe.apply(l_ch), a_ch, b_lab)), cv2.COLOR_LAB2RGB)
 
-    BRAND_PATTERNS = ("uto", "utofx", "utotimes", "t.me", "tme/", "times.com", "fx.com", "@uto")
-    try:
-        reader = _get_ocr_reader()
-        detections = reader.readtext(rgb_np, text_threshold=0.45, low_text=0.3)
-        for bbox, detected_text, conf in detections:
-            clean_det = re.sub(r"[^a-z0-9@./]", "", detected_text.lower())
-            if any(pat in clean_det for pat in BRAND_PATTERNS):
-                xs = [pt[0] for pt in bbox]
-                ys = [pt[1] for pt in bbox]
-                pad_x = max(14, int((max(xs) - min(xs)) * 0.18))
-                pad_y = max(8, int((max(ys) - min(ys)) * 0.25))
-                x1 = max(0, int(min(xs)) - pad_x)
-                y1 = max(0, int(min(ys)) - pad_y)
-                x2 = min(W, int(max(xs)) + pad_x)
-                y2 = min(H, int(max(ys)) + pad_y)
+    reader = _get_ocr_reader()
 
-                if badge_cx is None and ("t.me" in clean_det or "tme/" in clean_det):
-                    badge_cx = (x1 + x2) // 2
-                    badge_cy = (y1 + y2) // 2
-                    badge_min_w = x2 - x1
-                    badge_min_h = y2 - y1
+    def scan_region(img_crop, offset_x: int, offset_y: int, zoom: float):
+        nonlocal badge_cx, badge_cy, badge_min_w, badge_min_h
+        if img_crop.size == 0:
+            return
+        if zoom > 1.0:
+            proc = cv2.resize(img_crop, (0, 0), fx=zoom, fy=zoom, interpolation=cv2.INTER_CUBIC)
+        else:
+            proc = img_crop
 
-                cv2.rectangle(inpaint_mask, (x1, y1), (x2, y2), 255, -1)
-    except Exception as e:
-        print(f"[tg_channel_bot] OCR scan warning: {e}")
+        try:
+            detections = reader.readtext(proc, text_threshold=0.30, low_text=0.20)
+            for bbox, detected_text, conf in detections:
+                clean_det = re.sub(r"[^a-z0-9@./]", "", detected_text.lower())
+                if any(pat in clean_det for pat in BRAND_PATTERNS):
+                    xs = [(pt[0] / zoom) + offset_x for pt in bbox]
+                    ys = [(pt[1] / zoom) + offset_y for pt in bbox]
 
+                    pad_x = max(24, int((max(xs) - min(xs)) * 0.32))
+                    pad_y = max(14, int((max(ys) - min(ys)) * 0.45))
+                    x1 = max(0, int(min(xs)) - pad_x)
+                    y1 = max(0, int(min(ys)) - pad_y)
+                    x2 = min(W, int(max(xs)) + pad_x)
+                    y2 = min(H, int(max(ys)) + pad_y)
+
+                    if badge_cx is None and ("t.me" in clean_det or "tme" in clean_det or "uto" in clean_det):
+                        badge_cx = (x1 + x2) // 2
+                        badge_cy = (y1 + y2) // 2
+                        badge_min_w = x2 - x1
+                        badge_min_h = y2 - y1
+
+                    cv2.rectangle(inpaint_mask, (x1, y1), (x2, y2), 255, -1)
+        except Exception as e:
+            print(f"[tg_channel_bot] OCR region scan warning: {e}")
+
+    # ۱. اسکن کل تصویر به صورت شبکه‌ای (۴ بخش هم‌پوشان با زوم ۲.۲ برابری)
+    mid_x, mid_y = W // 2, H // 2
+    ov_x, ov_y = int(W * 0.12), int(H * 0.12)
+    tiles = [
+        (0, 0, mid_x + ov_x, mid_y + ov_y),
+        (mid_x - ov_x, 0, W, mid_y + ov_y),
+        (0, mid_y - ov_y, mid_x + ov_x, H),
+        (mid_x - ov_x, mid_y - ov_y, W, H),
+    ]
+    for tx1, ty1, tx2, ty2 in tiles:
+        scan_region(enhanced_rgb[ty1:ty2, tx1:tx2], tx1, ty1, zoom=2.2)
+
+    # ۲. اسکن تکمیلی کل تصویر بدون برش
+    if not np.any(inpaint_mask):
+        scan_region(enhanced_rgb, 0, 0, zoom=1.2)
+
+    # ۳. محو کردن دقیق ناحیه متن یافت‌شده
     if np.any(inpaint_mask):
-        cleaned_bgr = cv2.inpaint(bgr_np, inpaint_mask, inpaintRadius=7, flags=cv2.INPAINT_TELEA)
+        cleaned_bgr = cv2.inpaint(bgr_np, inpaint_mask, inpaintRadius=9, flags=cv2.INPAINT_TELEA)
         cleaned_rgb = cv2.cvtColor(cleaned_bgr, cv2.COLOR_BGR2RGB)
         img = Image.fromarray(cleaned_rgb).convert("RGBA")
     else:
         img = pil_rgb.convert("RGBA")
 
+    # ۴. چسباندن نشان SFX دقیقاً روی محل آیدی قبلی (یا بالا سمت چپ در صورت نبود آیدی)
     if badge_cx is not None and badge_cy is not None:
         img = _draw_sfx_badge(img, badge_cx, badge_cy, badge_min_w, badge_min_h)
     else:
@@ -535,7 +549,6 @@ def check_and_forward():
     now_ir = datetime.now(ZoneInfo(bot.TZ_NAME))
     footer_escaped = html.escape(FOOTER_TAGS, quote=False)
 
-    # انتخاب ۱ خبر مهم برای ارسال با ۲ دکمه شیشه‌ای
     featured_post = max(valid_posts, key=score_post_importance)
     remaining_posts = [p for p in valid_posts if p["id"] != featured_post["id"]][-MAX_ALBUM_SIZE:]
 
