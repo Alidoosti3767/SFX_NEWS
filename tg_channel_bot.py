@@ -149,12 +149,26 @@ def safe_truncate_html(html_str: str, max_len: int) -> str:
 def is_promo_or_ad_post(msg_div, raw_text: str) -> bool:
     if "🔗" in raw_text:
         return True
+
+    # فیلتر تبلیغات و لینک‌های معرفی
     promo_keywords = (
         "ثبت‌نام و فعال", "ثبت نام و فعال", "بونوس", "پشتیبانی و فعال",
         "حساب‌های قابل استفاده", "کد معرف", "لینک ثبت", "کمیسیون", "کش‌بک",
     )
     if any(kw in raw_text for kw in promo_keywords):
         return True
+
+    # فیلتر پست‌های اعلام نرخ داده‌های اقتصادی (واقعی، پیش‌بینی، قبلی)
+    low_text = raw_text.lower()
+    data_release_keywords = (
+        "پیش‌بینی", "پیش بینی", "واقعی:", "قبلی:",
+        "actual:", "forecast:", "previous:",
+        "نتیجه واقعی", "عدد واقعی", "میزان قبلی", "میزان پیش‌بینی", "میزان پیش بینی",
+    )
+    # اگر حداقل دو مورد از این کلمات در متن باشد یا ساختار آمار اقتصادی داشته باشد، رد می‌شود
+    if sum(1 for kw in data_release_keywords if kw in low_text) >= 2:
+        return True
+
     text_el = msg_div.select_one(".tgme_widget_message_text")
     if text_el:
         for a_tag in text_el.select("a[href]"):
@@ -162,6 +176,7 @@ def is_promo_or_ad_post(msg_div, raw_text: str) -> bool:
             if any(bad in href for bad in ("ref=", "aff=", "register", "signup", "partner", "ib=", "bonus")):
                 return True
     return False
+
 
 
 def has_blocked_media(msg_div) -> bool:
