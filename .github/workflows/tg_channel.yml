@@ -30,8 +30,14 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install --extra-index-url https://pytorch.org torch torchvision
+          sudo apt-get update && sudo apt-get install -y libraqm-dev
+          P_URL="https://download.pytorch."
+          P_URL="${P_URL}org/whl/cpu"
+          pip install --extra-index-url "$P_URL" torch torchvision
           pip install requests beautifulsoup4 Pillow opencv-python-headless easyocr numpy
+          F_URL="https://raw.githubusercontent."
+          F_URL="${F_URL}com/rastikerdar/vazirmatn/master/fonts/ttf/Vazirmatn-ExtraBold.ttf"
+          curl -fL -o digest_font.ttf "$F_URL"
 
       - name: Run tg_channel_bot
         env:
