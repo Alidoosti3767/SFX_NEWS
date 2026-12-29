@@ -18,18 +18,13 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install dependencies
-        run: pip install requests beautifulsoup4 Pillow
+      - name: Install dependencies and Vazirmatn font
+        run: |
+          sudo apt-get update && sudo apt-get install -y libraqm-dev
+          pip install requests beautifulsoup4 Pillow
+          curl -fL -o digest_font.ttf "https://githubusercontent.com"
 
       - name: Generate and post Daily Wrap card
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
         run: python daily_digest_bot.py
-
-      - name: Save rotation state
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@https://github.com"
-          git add digest_state.json
-          git diff --staged --quiet || git commit -m "chore: advance daily digest theme"
-          git push
