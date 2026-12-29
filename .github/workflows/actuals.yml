@@ -3,10 +3,6 @@ name: Actual results
 on:
   workflow_dispatch:
     inputs:
-      relay_file:
-        description: "Optional: path of results file in data/relay/"
-        type: string
-        default: ""
       test_latest:
         description: "Test: post the latest released event once"
         type: boolean
@@ -26,7 +22,7 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
@@ -41,24 +37,13 @@ jobs:
       - name: Install fonts and text shaping
         run: sudo apt-get update && sudo apt-get install -y libraqm0 fonts-dejavu-core
 
-      # ---- حالت کمکی (اگر زمانی فایل relay ارسال شد)
-      - name: Post results from relay file
-        if: ${{ inputs.relay_file != '' }}
-        env:
-          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
-          CHAT_ID: ${{ secrets.CHAT_ID }}
-          TZ_NAME: Asia/Tehran
-          RELAY_FILE: ${{ inputs.relay_file }}
-        run: python actuals_bot.py --relay-post "$RELAY_FILE"
-
-      # ---- حالت اصلی: اجرای خودکار مستقیم از سرور گیت‌هاب (فراخوانی‌شده توسط cron-job.org)
       - name: Check for released USD results
         id: check
-        if: ${{ inputs.relay_file == '' }}
         env:
+          CF_WORKER_URL: ${{ secrets.CF_WORKER_URL }}
           TEST_LATEST: ${{ inputs.test_latest }}
           TEST_DAY: ${{ inputs.test_day }}
-        run: xvfb-run --auto-servernum python actuals_bot.py --check
+        run: python actuals_bot.py --check
 
       - name: Render and post results to Telegram
         if: steps.check.outputs.new == 'true'
@@ -74,7 +59,6 @@ jobs:
           git config user.name "actuals-bot"
           git config user.email "actuals-bot@github.com"
           git add released.json 2>/dev/null || true
-          git add -A data/relay 2>/dev/null || true
           if ! git diff --cached --quiet; then
             git commit -m "update results state"
             git pull --rebase

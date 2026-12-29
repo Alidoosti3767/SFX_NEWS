@@ -29,4 +29,5 @@ jobs:
           DAY_OFFSET: "1"
           CRONJOB_API_KEY: ${{ secrets.CRONJOB_API_KEY }}
           CRONJOB_ID: ${{ secrets.CRONJOB_ID }}
+          CF_WORKER_URL: ${{ secrets.CF_WORKER_URL }}
         run: python bot.py
