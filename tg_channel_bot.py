@@ -152,12 +152,12 @@ def is_promo_or_ad_post(msg_div, raw_text: str) -> bool:
     promo_keywords = (
         "ثبت‌نام و فعال", "ثبت نام و فعال", "بونوس", "پشتیبانی و فعال",
         "حساب‌های قابل استفاده", "کد معرف", "لینک ثبت", "کمیسیون", "کش‌بک",
-        "قطب‌نمای بازار", "قطب نمای بازار", "مهم‌ترین اتفاقات نیمه اول", "مهمترین اتفاقات نیمه اول",
+        "قطب‌نمای بازار", "قطب نمای بازار",
+        "مهم‌ترین اتفاقات نیمه اول", "مهمترین اتفاقات نیمه اول",
         "مهم‌ترین اتفاقات نیمه دوم", "مهمترین اتفاقات نیمه دوم",
     )
     if any(kw in raw_text for kw in promo_keywords):
         return True
-
 
     low_text = raw_text.lower()
     data_release_keywords = (
@@ -186,14 +186,10 @@ def has_blocked_media(msg_div) -> bool:
     return any(msg_div.select_one(sel) is not None for sel in blocked_selectors)
 
 def score_post_importance(post: dict) -> int:
-    """امتیازدهی هوشمند برای انتخاب ۱ خبر مهم از بین اخبار ۳ ساعت اخیر"""
     plain = BeautifulSoup(post.get("html", ""), "html.parser").get_text(" ").lower()
     score = 0
-
-    # اخبار دارای تصویر اختصاصی جذابیت بیشتری برای تک‌پست دارند
     if post.get("photo_url"):
         score += 15
-
     high_impact_words = (
         "فوری", "هشدار", "طلا", "انس", "xau", "فدرال رزرو", "پاول", "نرخ بهره",
         "ترامپ", "تورم", "بیت‌کوین", "بیت کوین", "btc", "نفت", "جنگ", "حمله",
@@ -202,8 +198,6 @@ def score_post_importance(post: dict) -> int:
     for kw in high_impact_words:
         if kw in plain:
             score += 10
-
-    # اگر متن تحلیل کامل‌تری داشته باشد امتیاز بیشتری می‌گیرد
     if len(plain) > 180:
         score += 5
     return score
@@ -344,7 +338,6 @@ def extract_clean_slide_title(html_body: str) -> str:
     return "خبر فوری بازارهای مالی"
 
 def render_text_slide(html_body: str, slide_num: int, total_slides: int, now_ir: datetime, is_featured: bool = False) -> bytes:
-    """ساخت اسلاید گرافیکی روی پس‌زمینه جدید bg_digest (2).png با فونت وزیرمتن"""
     W, H = 1080, 1350
     pad = 62
     bg_file = CUSTOM_BG_PATH if os.path.exists(CUSTOM_BG_PATH) else bot.BG_PATH
@@ -542,19 +535,17 @@ def check_and_forward():
     now_ir = datetime.now(ZoneInfo(bot.TZ_NAME))
     footer_escaped = html.escape(FOOTER_TAGS, quote=False)
 
-    # ۱. انتخاب ۱ خبر مهم از بین کل خبرهای جمع‌شده برای ارسال با ۲ دکمه شیشه‌ای
+    # انتخاب ۱ خبر مهم برای ارسال با ۲ دکمه شیشه‌ای
     featured_post = max(valid_posts, key=score_post_importance)
     remaining_posts = [p for p in valid_posts if p["id"] != featured_post["id"]][-MAX_ALBUM_SIZE:]
 
     try:
-        # ارسال خبر مهم به صورت تک‌پست با ۲ دکمه شیشه‌ای
         feat_png = build_post_image(featured_post, 1, 1, now_ir, is_featured=True)
         feat_body = featured_post["html"] or "📊 خبر مهم بازارهای مالی"
         feat_caption = safe_truncate_html(feat_body, 1024 - len(footer_escaped)) + footer_escaped
         send_single_post(feat_png, feat_caption)
         print(f"[tg_channel_bot] ۱ خبر مهم به صورت تک‌پست دکمه‌دار منتشر شد: {featured_post['id']}")
 
-        # ۲. ارسال بقیه خبرها (بدون خبر مهم) در قالب آلبوم ورق‌خوردنی
         if remaining_posts:
             total_slides = len(remaining_posts)
             slides = []
