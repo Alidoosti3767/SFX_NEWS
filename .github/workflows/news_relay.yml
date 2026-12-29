@@ -41,7 +41,7 @@ jobs:
           with open(nb.PENDING_PATH, encoding="utf-8") as f:
               pending = json.load(f)
 
-          channels = ["@Hossein_sfx2"]
+          channels = ["@News_Sfx"]
           for it in pending:
               text_en = it.get("body") or it["title"]
               trans = it.get("trans") or nb.translate(text_en)
