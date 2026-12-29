@@ -325,17 +325,15 @@ def render_text_slide(html_body: str, slide_num: int, total_slides: int, now_ir:
 
     ac = (245, 185, 65)
     slide_fonts = [DIGEST_FONT_PATH] + bot.BOLD_CANDIDATES
-    f_date = bot.load_font(bot.BOLD_CANDIDATES, 21)
     f_page = bot.load_font(bot.BOLD_CANDIDATES, 24)
-    f_head = bot.load_font(slide_fonts, 38)
+    f_head = bot.load_font(slide_fonts, 36)
     f_body = bot.load_font(slide_fonts, 34)
     f_foot = bot.load_font(slide_fonts, 22)
 
-    d.text((255, 132), f"{now_ir.strftime('%Y/%m/%d')}  •", font=f_date, fill=(215, 222, 235), anchor="lm")
     d.rounded_rectangle((W - pad - 115, 58, W - pad, 102), radius=21, fill=(24, 28, 36, 235), outline=(*ac, 220), width=2)
     d.text((W - pad - 57, 80), f"{slide_num} / {total_slides}", font=f_page, fill=ac, anchor="mm")
 
-    d.text((W // 2, 245), f"بسته خبری بازار  •  ساعت {now_ir.strftime('%H:%M')}", font=f_head, fill=(255, 222, 110), anchor="mm", direction="rtl", language="fa")
+    d.text((W // 2, 245), f"بسته خبری بازار  •  {now_ir.strftime('%Y/%m/%d')}  •  ساعت {now_ir.strftime('%H:%M')}", font=f_head, fill=(255, 222, 110), anchor="mm", direction="rtl", language="fa")
 
     first_line = extract_clean_slide_title(html_body)
 
