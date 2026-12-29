@@ -16,7 +16,7 @@ HERE = bot.HERE
 CUSTOM_BG_PATH = os.path.join(HERE, "bg_digest (2).png")
 DIGEST_FONT_PATH = os.path.join(HERE, "digest_font.ttf")
 SOURCE_CHANNEL = os.getenv("SOURCE_TG_CHANNEL", "UtoFx").strip().lstrip("@")
-TARGET_CHAT_ID = "@Hossein_sfx2"
+TARGET_CHAT_ID = "@News_Sfx"
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36",
@@ -28,7 +28,7 @@ TG_BASE = "https://t." + "me/"
 DIGEST_MARKUP = json.dumps({
     "inline_keyboard": [
         [{"text": "🚀سیگنال رایگان | ترید فارکس🚀", "url": f"{TG_BASE}Signal_sfx"}],
-        [{"text": "📤 اشتراک‌گذاری کانال با دوستان تریدر", "url": f"{TG_BASE}share/url?url={TG_BASE}Hossein_sfx2"}],
+        [{"text": "📤 اشتراک‌گذاری کانال با دوستان تریدر", "url": f"{TG_BASE}share/url?url={TG_BASE}News_Sfx"}],
     ]
 }, ensure_ascii=False)
 
@@ -164,7 +164,7 @@ def render_card(headlines: list[str], now_ir: datetime) -> bytes:
 
     cy_f = H - 76
     d.text((W - pad - 26, cy_f), "تحلیل لحظه‌ای و سیگنال رایگان در تلگرام:", font=f_foot, fill=(235, 242, 252, 255), anchor="rm", direction="rtl", language="fa")
-    d.text((pad + 26, cy_f), "@Hossein_sfx2  |  @Signal_sfx", font=f_foot, fill=ac, anchor="lm")
+    d.text((pad + 26, cy_f), "@News_Sfx  |  @Signal_sfx", font=f_foot, fill=ac, anchor="lm")
 
     out = io.BytesIO()
     base.convert("RGB").save(out, "PNG", optimize=True)
@@ -185,7 +185,7 @@ def send_daily_digest():
         f"{bullets}\n\n"
         f"📤 <i>این خلاصه را برای دوستان تریدرت بفرست تا از نوسانات فردا جا نمانند!</i>\n\n"
         f"🆔 @Signal_sfx\n"
-        f"🆔 @Hossein_sfx2"
+        f"🆔 @News_Sfx"
     )
 
     api_base = "https://api." + "telegram.org/bot"

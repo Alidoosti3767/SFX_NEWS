@@ -19,8 +19,8 @@ SEEN_TG_PATH = os.path.join(HERE, "seen_tg.json")
 DIGEST_FONT_PATH = os.path.join(HERE, "digest_font.ttf")
 CUSTOM_BG_PATH = os.path.join(HERE, "bg_digest (2).png")
 SOURCE_CHANNEL = os.getenv("SOURCE_TG_CHANNEL", "UtoFx").strip().lstrip("@")
-TARGET_CHAT_ID = "@Hossein_sfx2"
-FOOTER_TAGS = "\n\n🆔 @Signal_sfx\n🆔 @Hossein_sfx2"
+TARGET_CHAT_ID = "@News_Sfx"
+FOOTER_TAGS = "\n\n🆔 @News_Sfx\n🆔 @News_Sfx"
 
 MIN_INTERVAL_SECONDS = 0
 MAX_ALBUM_SIZE = 10
@@ -43,7 +43,7 @@ PROMO_LINE_PATTERNS = [
 SINGLE_POST_MARKUP = json.dumps({
     "inline_keyboard": [
         [{"text": "🚀سیگنال رایگان | ترید فارکس🚀", "url": f"{TG_BASE}Signal_sfx"}],
-        [{"text": "🟡 (SFX) سیگنال و تحلیل لحظه‌ای انس طلا 🟡", "url": f"{TG_BASE}Hossein_sfx2"}],
+        [{"text": "🟡 (SFX) سیگنال و تحلیل لحظه‌ای انس طلا 🟡", "url": f"{TG_BASE}News_Sfx"}],
     ]
 }, ensure_ascii=False)
 
@@ -213,7 +213,7 @@ def _draw_sfx_badge(img: Image.Image, target_cx: int, target_cy: int, min_w: int
 
     d = ImageDraw.Draw(img)
     sfx_w = d.textlength("SFX", font=f_logo)
-    sub_w = d.textlength("@Hossein_sfx2", font=f_sub)
+    sub_w = d.textlength("@News_Sfx", font=f_sub)
     gap_icon_sfx, gap_sfx_sep, gap_sep_sub, right_pad = max(10, badge_h // 4), max(9, badge_h // 4), max(9, badge_h // 4), max(14, badge_h // 3)
     calc_w = int(circle_pad + c_size + gap_icon_sfx + sfx_w + gap_sfx_sep + 2 + gap_sep_sub + sub_w + right_pad)
     badge_w = max(calc_w, min_w + 14)
@@ -240,7 +240,7 @@ def _draw_sfx_badge(img: Image.Image, target_cx: int, target_cy: int, min_w: int
 
     sep_x = int(text_x + sfx_w + gap_sfx_sep)
     d.line((sep_x, by1 + circle_pad * 2, sep_x, by2 - circle_pad * 2), fill=(245, 185, 65, 180), width=1)
-    d.text((sep_x + 2 + gap_sep_sub, text_y), "@Hossein_sfx2", font=f_sub, fill=(220, 228, 245, 250), anchor="lm")
+    d.text((sep_x + 2 + gap_sep_sub, text_y), "@News_Sfx", font=f_sub, fill=(220, 228, 245, 250), anchor="lm")
     return img
 
 def apply_sfx_logo_and_mask(image_bytes: bytes) -> bytes:
@@ -405,7 +405,7 @@ def render_text_slide(html_body: str, slide_num: int, total_slides: int, now_ir:
     d = ImageDraw.Draw(img)
 
     d.text((W - pad - 26, H - 76), "تحلیل لحظه‌ای و سیگنال رایگان در تلگرام:", font=f_foot, fill=(235, 242, 252, 255), anchor="rm", direction="rtl", language="fa")
-    d.text((pad + 26, H - 76), "@Hossein_sfx2  |  @Signal_sfx", font=f_foot, fill=ac, anchor="lm")
+    d.text((pad + 26, H - 76), "@News_Sfx  |  @Signal_sfx", font=f_foot, fill=ac, anchor="lm")
 
     out = io.BytesIO()
     img.convert("RGB").save(out, "PNG", optimize=True)

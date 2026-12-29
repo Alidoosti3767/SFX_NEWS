@@ -3,7 +3,7 @@
 Forex Factory news watcher: new red/orange stories from Hot Stories & News
 (follows full story link + extracts trader-relevant summary, strictly no comments or site modals)
 -> Persian translation + term fixes + smart truncation + Market impact analysis
--> SFX theme image -> Telegram (@Hossein_sfx2) with channel footer tag.
+-> SFX theme image -> Telegram (@News_Sfx) with channel footer tag.
 """
 import io
 import json
@@ -23,7 +23,7 @@ HERE = bot.HERE
 SEEN_PATH = os.path.join(HERE, "seen.json")
 PENDING_PATH = os.path.join(HERE, "pending.json")
 PROFILE_DIR = os.path.join(HERE, ".sfx_chrome_profile")
-NEWS_CHAT_ID = "@Hossein_sfx2"
+NEWS_CHAT_ID = "@News_Sfx"
 PAGES = [
     "https://www.forexfactory.com/news/hot",
     "https://www.forexfactory.com/news",
@@ -43,7 +43,7 @@ FA_LABEL = {"High": "اهمیت بالا", "Medium": "اهمیت متوسط"}
 EMOJI = {"High": "🔴", "Medium": "🟠"}
 
 # فوتر ثابت پایین تمام پست‌ها
-FOOTER_TAGS = "\n\n🆔 @Signal_sfx\n🆔 @Hossein_sfx2"
+FOOTER_TAGS = "\n\n🆔 @Signal_sfx\n🆔 @News_Sfx"
 
 BANNED_PHRASES = [
     "site moderators",
