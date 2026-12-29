@@ -40,6 +40,13 @@ PROMO_LINE_PATTERNS = [
     r"ثبت[\s‌]*نام", r"بونوس", r"کد معرف", r"کش[\s‌]*بک", r"بروکر"
 ]
 
+SINGLE_POST_MARKUP = json.dumps({
+    "inline_keyboard": [
+        [{"text": "🚀سیگنال رایگان | ترید فارکس🚀", "url": f"{TG_BASE}Signal_sfx"}],
+        [{"text": "🟡 (SFX) سیگنال و تحلیل لحظه‌ای انس طلا 🟡", "url": f"{TG_BASE}Hossein_sfx2"}],
+    ]
+}, ensure_ascii=False)
+
 def _get_ocr_reader():
     global _OCR_READER
     if _OCR_READER is None:
@@ -174,6 +181,29 @@ def has_blocked_media(msg_div) -> bool:
         "video", "audio",
     )
     return any(msg_div.select_one(sel) is not None for sel in blocked_selectors)
+
+def score_post_importance(post: dict) -> int:
+    """امتیازدهی هوشمند برای انتخاب ۱ خبر مهم از بین اخبار ۳ ساعت اخیر"""
+    plain = BeautifulSoup(post.get("html", ""), "html.parser").get_text(" ").lower()
+    score = 0
+
+    # اخبار دارای تصویر اختصاصی جذابیت بیشتری برای تک‌پست دارند
+    if post.get("photo_url"):
+        score += 15
+
+    high_impact_words = (
+        "فوری", "هشدار", "طلا", "انس", "xau", "فدرال رزرو", "پاول", "نرخ بهره",
+        "ترامپ", "تورم", "بیت‌کوین", "بیت کوین", "btc", "نفت", "جنگ", "حمله",
+        "تحریم", "تعرفه", "رکورد", "سقوط", "جهش", "بانک مرکزی", "دلار",
+    )
+    for kw in high_impact_words:
+        if kw in plain:
+            score += 10
+
+    # اگر متن تحلیل کامل‌تری داشته باشد امتیاز بیشتری می‌گیرد
+    if len(plain) > 180:
+        score += 5
+    return score
 
 def _draw_sfx_badge(img: Image.Image, target_cx: int, target_cy: int, min_w: int = 0, min_h: int = 0) -> Image.Image:
     W, H = img.size
@@ -310,7 +340,7 @@ def extract_clean_slide_title(html_body: str) -> str:
             return cleaned_ln
     return "خبر فوری بازارهای مالی"
 
-def render_text_slide(html_body: str, slide_num: int, total_slides: int, now_ir: datetime) -> bytes:
+def render_text_slide(html_body: str, slide_num: int, total_slides: int, now_ir: datetime, is_featured: bool = False) -> bytes:
     """ساخت اسلاید گرافیکی روی پس‌زمینه جدید bg_digest (2).png با فونت وزیرمتن"""
     W, H = 1080, 1350
     pad = 62
@@ -330,10 +360,16 @@ def render_text_slide(html_body: str, slide_num: int, total_slides: int, now_ir:
     f_body = bot.load_font(slide_fonts, 34)
     f_foot = bot.load_font(slide_fonts, 22)
 
-    d.rounded_rectangle((W - pad - 115, 58, W - pad, 102), radius=21, fill=(24, 28, 36, 235), outline=(*ac, 220), width=2)
-    d.text((W - pad - 57, 80), f"{slide_num} / {total_slides}", font=f_page, fill=ac, anchor="mm")
+    if is_featured:
+        d.rounded_rectangle((W - pad - 155, 58, W - pad, 102), radius=21, fill=(24, 28, 36, 235), outline=(*ac, 220), width=2)
+        d.text((W - pad - 77, 80), "BREAKING", font=f_page, fill=ac, anchor="mm")
+        header_txt = f"خبر مهم بازار  •  {now_ir.strftime('%Y/%m/%d')}  •  ساعت {now_ir.strftime('%H:%M')}"
+    else:
+        d.rounded_rectangle((W - pad - 115, 58, W - pad, 102), radius=21, fill=(24, 28, 36, 235), outline=(*ac, 220), width=2)
+        d.text((W - pad - 57, 80), f"{slide_num} / {total_slides}", font=f_page, fill=ac, anchor="mm")
+        header_txt = f"بسته خبری بازار  •  {now_ir.strftime('%Y/%m/%d')}  •  ساعت {now_ir.strftime('%H:%M')}"
 
-    d.text((W // 2, 245), f"بسته خبری بازار  •  {now_ir.strftime('%Y/%m/%d')}  •  ساعت {now_ir.strftime('%H:%M')}", font=f_head, fill=(255, 222, 110), anchor="mm", direction="rtl", language="fa")
+    d.text((W // 2, 245), header_txt, font=f_head, fill=(255, 222, 110), anchor="mm", direction="rtl", language="fa")
 
     first_line = extract_clean_slide_title(html_body)
 
@@ -364,7 +400,7 @@ def render_text_slide(html_body: str, slide_num: int, total_slides: int, now_ir:
         d.text((W // 2, ty), line, font=f_body, fill=(250, 252, 255), anchor="ma", direction="rtl", language="fa")
         ty += lh
 
-    if slide_num < total_slides:
+    if not is_featured and slide_num < total_slides:
         d.text((W // 2, card_top + card_h + 48), "⬅️ برای مطالعه خبر بعدی ورق بزنید", font=f_foot, fill=ac, anchor="mm", direction="rtl", language="fa")
 
     fl = Image.new("RGBA", (W, H), (0, 0, 0, 0))
@@ -378,6 +414,15 @@ def render_text_slide(html_body: str, slide_num: int, total_slides: int, now_ir:
     out = io.BytesIO()
     img.convert("RGB").save(out, "PNG", optimize=True)
     return out.getvalue()
+
+def build_post_image(post: dict, slide_num: int, total_slides: int, now_ir: datetime, is_featured: bool = False) -> bytes:
+    if post["photo_url"]:
+        try:
+            raw_img = requests.get(post["photo_url"], headers=HEADERS, timeout=30).content
+            return apply_sfx_logo_and_mask(raw_img)
+        except Exception as e:
+            print(f"[tg_channel_bot] خطا در عکس {post['id']}، ساخت اسلاید متنی: {e}")
+    return render_text_slide(post["html"], slide_num, total_slides, now_ir, is_featured=is_featured)
 
 def fetch_channel_posts(channel: str):
     r = requests.get(f"{TG_BASE}s/{channel}", headers=HEADERS, timeout=30)
@@ -419,15 +464,9 @@ def fetch_channel_posts(channel: str):
 
 def send_single_post(png_bytes: bytes, caption_html: str):
     api_base = "https://api." + "telegram.org/bot"
-    markup = json.dumps({
-        "inline_keyboard": [
-            [{"text": "🚀سیگنال رایگان | ترید فارکس🚀", "url": f"{TG_BASE}Signal_sfx"}],
-            [{"text": "⚡ اخبار فوری فارکس و کریپتو (SFX)", "url": f"{TG_BASE}Hossein_sfx2"}],
-        ]
-    }, ensure_ascii=False)
     r = requests.post(
         f"{api_base}{bot.BOT_TOKEN}/sendPhoto",
-        data={"chat_id": TARGET_CHAT_ID, "caption": caption_html, "parse_mode": "HTML", "reply_markup": markup},
+        data={"chat_id": TARGET_CHAT_ID, "caption": caption_html, "parse_mode": "HTML", "reply_markup": SINGLE_POST_MARKUP},
         files={"photo": ("news.png", png_bytes, "image/png")},
         timeout=60,
     )
@@ -497,53 +536,54 @@ def check_and_forward():
         save_seen_tg(seen, last_album_ts)
         return 0
 
-    batch = valid_posts[-MAX_ALBUM_SIZE:]
-    total_slides = len(batch)
     now_ir = datetime.now(ZoneInfo(bot.TZ_NAME))
     footer_escaped = html.escape(FOOTER_TAGS, quote=False)
 
-    slides = []
-    for idx, p in enumerate(batch, start=1):
-        png_bytes = None
-        if p["photo_url"]:
-            try:
-                raw_img = requests.get(p["photo_url"], headers=HEADERS, timeout=30).content
-                png_bytes = apply_sfx_logo_and_mask(raw_img)
-            except Exception as e:
-                print(f"[tg_channel_bot] خطا در عکس {p['id']}، ساخت اسلاید متنی: {e}")
-
-        if png_bytes is None:
-            png_bytes = render_text_slide(p["html"], idx, total_slides, now_ir)
-
-        if idx == 1 and total_slides > 1:
-            header = f"🗂 <b>بسته خبری ۳ ساعته بازار ({total_slides} خبر)</b>  |  اسلاید ۱ از {total_slides}\n\n"
-        elif total_slides > 1:
-            header = f"📌 <b>خبر {idx} از {total_slides}</b>\n\n"
-        else:
-            header = ""
-
-        body_html = p["html"] or "📊 تصویر خبری بازار"
-        max_len = 1024 - len(header) - len(footer_escaped)
-        caption = header + safe_truncate_html(body_html, max_len) + footer_escaped
-
-        slides.append({"id": p["id"], "png": png_bytes, "caption": caption})
+    # ۱. انتخاب ۱ خبر مهم از بین کل خبرهای جمع‌شده برای ارسال با ۲ دکمه شیشه‌ای
+    featured_post = max(valid_posts, key=score_post_importance)
+    remaining_posts = [p for p in valid_posts if p["id"] != featured_post["id"]][-MAX_ALBUM_SIZE:]
 
     try:
-        if len(slides) == 1:
-            send_single_post(slides[0]["png"], slides[0]["caption"])
-            print("[tg_channel_bot] ۱ خبر جدید به صورت تک‌پست منتشر شد.")
-        else:
-            send_album_posts(slides)
-            print(f"[tg_channel_bot] آلبوم {len(slides)} اسلایدی منتشر شد!")
+        # ارسال خبر مهم به صورت تک‌پست با ۲ دکمه شیشه‌ای
+        feat_png = build_post_image(featured_post, 1, 1, now_ir, is_featured=True)
+        feat_body = featured_post["html"] or "📊 خبر مهم بازارهای مالی"
+        feat_caption = safe_truncate_html(feat_body, 1024 - len(footer_escaped)) + footer_escaped
+        send_single_post(feat_png, feat_caption)
+        print(f"[tg_channel_bot] ۱ خبر مهم به صورت تک‌پست دکمه‌دار منتشر شد: {featured_post['id']}")
+
+        # ۲. ارسال بقیه خبرها (بدون خبر مهم) در قالب آلبوم ورق‌خوردنی
+        if remaining_posts:
+            total_slides = len(remaining_posts)
+            slides = []
+            for idx, p in enumerate(remaining_posts, start=1):
+                png_bytes = build_post_image(p, idx, total_slides, now_ir, is_featured=False)
+                if idx == 1 and total_slides > 1:
+                    header = f"🗂 <b>بسته خبری ۳ ساعته بازار ({total_slides} خبر)</b>  |  اسلاید ۱ از {total_slides}\n\n"
+                elif total_slides > 1:
+                    header = f"📌 <b>خبر {idx} از {total_slides}</b>\n\n"
+                else:
+                    header = ""
+
+                body_html = p["html"] or "📊 تصویر خبری بازار"
+                max_len = 1024 - len(header) - len(footer_escaped)
+                caption = header + safe_truncate_html(body_html, max_len) + footer_escaped
+                slides.append({"id": p["id"], "png": png_bytes, "caption": caption})
+
+            if len(slides) == 1:
+                send_single_post(slides[0]["png"], slides[0]["caption"])
+                print("[tg_channel_bot] ۱ خبر باقی‌مانده نیز منتشر شد.")
+            else:
+                send_album_posts(slides)
+                print(f"[tg_channel_bot] بقیه اخبار در قالب آلبوم {len(slides)} اسلایدی منتشر شدند!")
 
         for p in valid_posts:
             if p["id"] not in seen:
                 seen.append(p["id"])
         save_seen_tg(seen, time.time())
-        return len(slides)
+        return 1 + len(remaining_posts)
 
     except Exception as e:
-        print(f"[tg_channel_bot] خطا در ارسال آلبوم: {e}")
+        print(f"[tg_channel_bot] خطا در ارسال پست‌ها: {e}")
         return 0
 
 if __name__ == "__main__":
