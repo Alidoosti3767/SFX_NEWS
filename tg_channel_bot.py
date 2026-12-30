@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import base64
 import html
 import io
 import json
@@ -22,6 +23,9 @@ SOURCE_CHANNEL = os.getenv("SOURCE_TG_CHANNEL", "UtoFx").strip().lstrip("@")
 TARGET_CHAT_ID = "@News_Sfx"
 FOOTER_TAGS = "\n\n🆔 @Signal_sfx\n🆔 @News_Sfx"
 
+CF_WORKER_URL = os.getenv("CF_WORKER_URL", "").strip().rstrip("/")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+
 MIN_INTERVAL_SECONDS = (3 * 3600) - 300
 MAX_ALBUM_SIZE = 10
 
@@ -31,7 +35,6 @@ HEADERS = {
 }
 
 TG_BASE = "https://t." + "me/"
-_OCR_READER = None
 
 PROMO_LINE_PATTERNS = [
     r"utofx", r"utotimes", r"uto\s*fx", r"یوتو\s*فاکس", r"یوتو\s*فارکس", r"یوتو\s*تایمز",
@@ -46,14 +49,6 @@ SINGLE_POST_MARKUP = json.dumps({
         [{"text": "🟡 (SFX) سیگنال و تحلیل لحظه‌ای انس طلا 🟡", "url": f"{TG_BASE}News_Sfx"}],
     ]
 }, ensure_ascii=False)
-
-
-def _get_ocr_reader():
-    global _OCR_READER
-    if _OCR_READER is None:
-        import easyocr
-        _OCR_READER = easyocr.Reader(["en"], gpu=False, verbose=False)
-    return _OCR_READER
 
 
 def load_seen_tg_data():
@@ -216,6 +211,80 @@ def score_post_importance(post: dict) -> int:
     return score
 
 
+def _detect_watermarks_via_gemini(image_bytes: bytes) -> dict:
+    """
+    ارسال تصویر به Gemini از طریق Cloudflare Worker برای تشخیص دقیق مختصات:
+    - erase_boxes: لوگوها و آدرس‌های سایت مبدأ (مثل UtoFX، uto Times، UtoTimes.com)
+    - pill_box: باکس/نوار آیدی تلگرام مبدأ (مثل t.me/UtoFx)
+    """
+    if not CF_WORKER_URL:
+        print("[tg_channel_bot] CF_WORKER_URL تنظیم نشده است.")
+        return {"erase_boxes": [], "pill_box": None}
+
+    b64_img = base64.b64encode(image_bytes).decode("utf-8")
+    prompt = (
+        "Detect source channel branding and watermarks in this financial news image. "
+        "Do NOT select the main Persian headline text. "
+        "Return a JSON object with two fields:\n"
+        "1) 'erase_boxes': array of [ymin, xmin, ymax, xmax] (0-1000 scale) for source logos and website URLs "
+        "(such as 'UtoFX', 'uto Times', 'UtoTimes.com', '@UtoFx' in top corners or bottom footer).\n"
+        "2) 'pill_box': [ymin, xmin, ymax, xmax] (0-1000 scale) ONLY around the text inside the Telegram link badge "
+        "(like 't.me/UtoFx'), or null if there is no Telegram link badge.\n"
+        "Keep boxes tight and accurate."
+    )
+
+    payload = {
+        "contents": [
+            {
+                "parts": [
+                    {"text": prompt},
+                    {"inline_data": {"mime_type": "image/jpeg", "data": b64_img}},
+                ]
+            }
+        ],
+        "generationConfig": {
+            "temperature": 0.1,
+            "responseMimeType": "application/json",
+            "responseSchema": {
+                "type": "OBJECT",
+                "properties": {
+                    "erase_boxes": {
+                        "type": "ARRAY",
+                        "items": {
+                            "type": "ARRAY",
+                            "items": {"type": "INTEGER"},
+                        },
+                    },
+                    "pill_box": {
+                        "type": "ARRAY",
+                        "items": {"type": "INTEGER"},
+                        "nullable": True,
+                    },
+                },
+                "required": ["erase_boxes"],
+            },
+        },
+    }
+
+    headers = {"Content-Type": "application/json"}
+    if GEMINI_API_KEY:
+        headers["X-Gemini-Key"] = GEMINI_API_KEY
+
+    try:
+        r = requests.post(f"{CF_WORKER_URL}/gemini", headers=headers, json=payload, timeout=45)
+        r.raise_for_status()
+        data = r.json()
+        raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
+        parsed = json.loads(raw_text)
+        return {
+            "erase_boxes": parsed.get("erase_boxes") or [],
+            "pill_box": parsed.get("pill_box"),
+        }
+    except Exception as e:
+        print(f"[tg_channel_bot] خطا در ارتباط با Gemini از طریق Cloudflare: {e}")
+        return {"erase_boxes": [], "pill_box": None}
+
+
 def _draw_sfx_badge(img: Image.Image, target_cx: int, target_cy: int, min_w: int = 0, min_h: int = 0) -> Image.Image:
     W, H = img.size
     badge_h = max(30, min(44, int(H * 0.044)))
@@ -266,8 +335,8 @@ def _draw_sfx_badge(img: Image.Image, target_cx: int, target_cy: int, min_w: int
 
 def _replace_text_inside_pill(bgr_np, text_box: tuple[int, int, int, int], new_text: str = "t.me/News_Sfx"):
     """
-    تشخیص رنگ پس‌زمینه کادر اطراف آیدی (زرد یا هر رنگ دیگری)،
-    پر کردن کامل کادر با همان رنگ و نوشتن آیدی کانال شما با استایل هماهنگ داخل آن.
+    نمونه‌برداری از رنگ زمینه کادر آیدی (زرد یا هر رنگ دیگری)،
+    پاک کردن آیدی مبدأ داخل کادر و نوشتن t.me/News_Sfx با رنگ متضاد داخل همان کادر.
     """
     import cv2
     import numpy as np
@@ -275,7 +344,6 @@ def _replace_text_inside_pill(bgr_np, text_box: tuple[int, int, int, int], new_t
     H, W = bgr_np.shape[:2]
     x1, y1, x2, y2 = text_box
 
-    # نمونه‌برداری از نوار باریک بالا و پایین حروف داخل کادر برای یافتن رنگ دقیق زمینه کادر
     sample_strips = []
     for sy1, sy2 in [(max(0, y1 - 7), max(0, y1 - 2)), (min(H, y2 + 2), min(H, y2 + 7))]:
         if sy2 > sy1 and x2 > x1:
@@ -287,7 +355,6 @@ def _replace_text_inside_pill(bgr_np, text_box: tuple[int, int, int, int], new_t
     else:
         bg_bgr = np.array([35, 200, 245], dtype=np.uint8)
 
-    # پیدا کردن مرزهای واقعی کادر که هم‌رنگ bg_bgr هستند
     search_x1 = max(0, x1 - int(W * 0.06))
     search_y1 = max(0, y1 - 18)
     search_x2 = min(W, x2 + int(W * 0.06))
@@ -297,7 +364,6 @@ def _replace_text_inside_pill(bgr_np, text_box: tuple[int, int, int, int], new_t
     diff = np.linalg.norm(roi - bg_bgr.astype(np.int16), axis=2)
     same_color_mask = (diff < 42).astype(np.uint8) * 255
 
-    # بستن شکاف‌های مربوط به حروف و آیکون داخل کادر
     kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (25, 15))
     closed_mask = cv2.morphologyEx(same_color_mask, cv2.MORPH_CLOSE, kernel)
 
@@ -312,20 +378,15 @@ def _replace_text_inside_pill(bgr_np, text_box: tuple[int, int, int, int], new_t
 
     if best_box is not None:
         px1, py1, px2, py2 = best_box
-        fill_x1 = px1 + 2
-        fill_y1 = py1 + 2
-        fill_x2 = px2 - 2
-        fill_y2 = py2 - 2
+        fill_x1, fill_y1, fill_x2, fill_y2 = px1 + 2, py1 + 2, px2 - 2, py2 - 2
     else:
         fill_x1 = max(0, x1 - 12)
         fill_y1 = max(0, y1 - 6)
         fill_x2 = min(W, x2 + 12)
         fill_y2 = min(H, y2 + 6)
 
-    # پر کردن یکدست متن قبلی با رنگ دقیق خود کادر
     cv2.rectangle(bgr_np, (fill_x1, fill_y1), (fill_x2, fill_y2), bg_bgr.tolist(), -1)
 
-    # انتخاب رنگ متن متضاد با پس‌زمینه کادر
     luminance = 0.114 * bg_bgr[0] + 0.587 * bg_bgr[1] + 0.299 * bg_bgr[2]
     text_color = (18, 22, 30, 255) if luminance > 135 else (255, 255, 255, 255)
 
@@ -347,84 +408,57 @@ def _replace_text_inside_pill(bgr_np, text_box: tuple[int, int, int, int], new_t
 
 
 def apply_sfx_logo_and_mask(image_bytes: bytes) -> bytes:
-    """اسکن سراسری نوشته‌ها با زوم و تقویت کنتراست، جایگزینی هوشمند داخل کادر آیدی و پاک‌سازی لوگوهای مبدأ"""
+    """تشخیص مختصات دقیق لوگوها با Gemini (از طریق Cloudflare) و بازسازی تمیز با OpenCV/Pillow"""
     import cv2
     import numpy as np
 
     pil_rgb = Image.open(io.BytesIO(image_bytes)).convert("RGB")
     W, H = pil_rgb.size
-    rgb_np = np.array(pil_rgb)
-    bgr_np = cv2.cvtColor(rgb_np, cv2.COLOR_RGB2BGR)
+    bgr_np = cv2.cvtColor(np.array(pil_rgb), cv2.COLOR_RGB2BGR)
+
+    # فشرده‌سازی سبک برای ارسال سریع به جمنای
+    jpg_buf = io.BytesIO()
+    pil_rgb.save(jpg_buf, format="JPEG", quality=85)
+    detected = _detect_watermarks_via_gemini(jpg_buf.getvalue())
 
     inpaint_mask = np.zeros((H, W), dtype=np.uint8)
-    BRAND_PATTERNS = ("uto", "utofx", "utotimes", "imes", "tim", "t.me", "tme", "times", "fx.com", "@uto", "fx")
-
-    lab = cv2.cvtColor(bgr_np, cv2.COLOR_BGR2LAB)
-    l_ch, a_ch, b_lab = cv2.split(lab)
-    clahe = cv2.createCLAHE(clipLimit=3.5, tileGridSize=(8, 8))
-    enhanced_rgb = cv2.cvtColor(cv2.merge((clahe.apply(l_ch), a_ch, b_lab)), cv2.COLOR_LAB2RGB)
-
-    reader = _get_ocr_reader()
     top_corner_boxes = []
-    pill_text_box = None
 
-    def scan_region(img_crop, offset_x: int, offset_y: int, zoom: float):
-        nonlocal pill_text_box
-        if img_crop.size == 0:
-            return
-        proc = cv2.resize(img_crop, (0, 0), fx=zoom, fy=zoom, interpolation=cv2.INTER_CUBIC) if zoom > 1.0 else img_crop
-        try:
-            detections = reader.readtext(proc, text_threshold=0.22, low_text=0.16)
-            for bbox, detected_text, conf in detections:
-                clean_det = re.sub(r"[^a-z0-9@./]", "", detected_text.lower())
-                xs = [(pt[0] / zoom) + offset_x for pt in bbox]
-                ys = [(pt[1] / zoom) + offset_y for pt in bbox]
-                x1, y1, x2, y2 = int(min(xs)), int(min(ys)), int(max(xs)), int(max(ys))
+    def norm_to_px(box):
+        if not box or len(box) != 4:
+            return None
+        ymin, xmin, ymax, xmax = box
+        x1 = max(0, int((xmin / 1000.0) * W))
+        y1 = max(0, int((ymin / 1000.0) * H))
+        x2 = min(W, int((xmax / 1000.0) * W))
+        y2 = min(H, int((ymax / 1000.0) * H))
+        return (x1, y1, x2, y2) if (x2 > x1 and y2 > y1) else None
 
-                in_top_left = (x2 < W * 0.38 and y2 < H * 0.16 and len(clean_det) >= 2)
-                in_top_right = (x1 > W * 0.62 and y2 < H * 0.16 and len(clean_det) >= 2)
-                is_brand = any(pat in clean_det for pat in BRAND_PATTERNS)
+    for raw_box in detected.get("erase_boxes", []):
+        px_box = norm_to_px(raw_box)
+        if not px_box:
+            continue
+        x1, y1, x2, y2 = px_box
+        pad_x = max(12, int((x2 - x1) * 0.14))
+        pad_y = max(10, int((y2 - y1) * 0.18))
+        mx1, my1 = max(0, x1 - pad_x), max(0, y1 - pad_y)
+        mx2, my2 = min(W, x2 + pad_x), min(H, y2 + pad_y)
+        cv2.rectangle(inpaint_mask, (mx1, my1), (mx2, my2), 255, -1)
+        if my2 < H * 0.25:
+            top_corner_boxes.append((mx1, my1, mx2, my2))
 
-                if is_brand or in_top_left or in_top_right:
-                    is_tg_pill = ("t.me" in clean_det or "tme" in clean_det) or (
-                        y1 > H * 0.25 and x1 > W * 0.45 and is_brand
-                    )
-                    if is_tg_pill:
-                        pill_text_box = (x1, y1, x2, y2)
-                    else:
-                        pad_x = max(20, int((x2 - x1) * 0.35))
-                        pad_y = max(14, int((y2 - y1) * 0.40))
-                        mx1, my1 = max(0, x1 - pad_x), max(0, y1 - pad_y)
-                        mx2, my2 = min(W, x2 + pad_x), min(H, y2 + pad_y)
-                        cv2.rectangle(inpaint_mask, (mx1, my1), (mx2, my2), 255, -1)
-                        if in_top_left or in_top_right:
-                            top_corner_boxes.append((mx1, my1, mx2, my2))
-        except Exception as e:
-            print(f"[tg_channel_bot] OCR warning: {e}")
-
-    # ۱. اسکن گوشه بالا-چپ و بالا-راست با زوم بالا + اسکن کل تصویر
-    tl_w, tl_h = int(W * 0.40), int(H * 0.18)
-    tr_x = int(W * 0.60)
-    scan_region(enhanced_rgb[0:tl_h, 0:tl_w], 0, 0, zoom=2.8)
-    scan_region(enhanced_rgb[0:tl_h, tr_x:W], tr_x, 0, zoom=2.8)
-    scan_region(enhanced_rgb, 0, 0, zoom=1.4)
-
-    # ۲. پاک کردن لوگوهای بالا و آدرس پایین با inpaint
+    # ۱. پاک کردن لوگوها و آدرس‌های شناسایی‌شده با inpaint
     if np.any(inpaint_mask):
         bgr_np = cv2.inpaint(bgr_np, inpaint_mask, inpaintRadius=8, flags=cv2.INPAINT_TELEA)
 
-    # ۳. اگر کادر t.me/... وجود داشت، رنگ کادر را بردار، تمیزش کن و t.me/News_Sfx را داخلش بنویس
-    if pill_text_box is not None:
-        img = _replace_text_inside_pill(bgr_np, pill_text_box, new_text="t.me/News_Sfx")
+    # ۲. جایگذاری آیدی شما داخل کادر (در صورت وجود کادر) یا قرار دادن نشان SFX در گوشه بالا
+    pill_px = norm_to_px(detected.get("pill_box"))
+    if pill_px is not None:
+        img = _replace_text_inside_pill(bgr_np, pill_px, new_text="t.me/News_Sfx")
     else:
         img = Image.fromarray(cv2.cvtColor(bgr_np, cv2.COLOR_BGR2RGB)).convert("RGBA")
         if top_corner_boxes:
-            first_b = top_corner_boxes[0]
-            same_side = [b for b in top_corner_boxes if abs(b[0] - first_b[0]) < W * 0.30]
-            ux1 = min(b[0] for b in same_side)
-            uy1 = min(b[1] for b in same_side)
-            ux2 = max(b[2] for b in same_side)
-            uy2 = max(b[3] for b in same_side)
+            ux1, uy1, ux2, uy2 = top_corner_boxes[0]
             img = _draw_sfx_badge(img, (ux1 + ux2) // 2, (uy1 + uy2) // 2, ux2 - ux1, uy2 - uy1)
         else:
             img = _draw_sfx_badge(img, int(W * 0.16), int(H * 0.05), 0, 0)
