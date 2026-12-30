@@ -1,22 +1,11 @@
 {
   "ids": [
-    "UtoFx/101340",
-    "UtoFx/101347",
-    "UtoFx/101350",
-    "UtoFx/101352",
-    "UtoFx/101358",
     "UtoFx/101338",
     "UtoFx/101339",
+    "UtoFx/101340",
     "UtoFx/101341",
-    "UtoFx/101342",
-    "UtoFx/101344",
-    "UtoFx/101348",
-    "UtoFx/101349",
-    "UtoFx/101351",
-    "UtoFx/101353",
-    "UtoFx/101354",
-    "UtoFx/101355",
-    "UtoFx/101356",
+    "UtoFx/101342"
   ],
-  "last_album_ts": 1798666914.2303975
+  "daily_date": "2026-12-31",
+  "daily_count": 5
 }
