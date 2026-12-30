@@ -265,71 +265,62 @@ def _draw_sfx_badge(img: Image.Image, target_cx: int, target_cy: int, min_w: int
 
 
 def _replace_text_inside_pill(bgr_np, text_box: tuple[int, int, int, int], new_text: str = "t.me/News_Sfx"):
+    """
+    حفظ ۱۰۰٪ شکل هندسی اصلی کپسول (بدون کشیدن مستطیل)،
+    پاک کردن فقط پیکسل‌های حروف متن قبلی با رنگ دقیق زرد کپسول
+    و نوشتن آیدی کانال شما با رنگ مشکی روی همان کپسول.
+    """
     import cv2
     import numpy as np
 
     H, W = bgr_np.shape[:2]
     x1, y1, x2, y2 = text_box
 
-    sample_strips = []
-    for sy1, sy2 in [(max(0, y1 - 7), max(0, y1 - 2)), (min(H, y2 + 2), min(H, y2 + 7))]:
-        if sy2 > sy1 and x2 > x1:
-            sample_strips.append(bgr_np[sy1:sy2, x1:x2].reshape(-1, 3))
+    tx1 = max(0, x1 - 4)
+    ty1 = max(0, y1 - 3)
+    tx2 = min(W, x2 + 6)
+    ty2 = min(H, y2 + 3)
 
-    if sample_strips:
-        samples = np.vstack(sample_strips)
-        bg_bgr = np.median(samples, axis=0).astype(np.uint8)
+    roi = bgr_np[ty1:ty2, tx1:tx2]
+    if roi.size == 0:
+        return Image.fromarray(cv2.cvtColor(bgr_np, cv2.COLOR_BGR2RGB)).convert("RGBA")
+
+    # استخراج رنگ دقیق زمینه کپسول (پیکسل‌های روشن غیر از حروف تیره)
+    flat = roi.reshape(-1, 3)
+    brightness = flat.mean(axis=1)
+    bright_pixels = flat[brightness > 110]
+    if len(bright_pixels) > 10:
+        bg_bgr = np.median(bright_pixels, axis=0).astype(np.uint8)
     else:
-        bg_bgr = np.array([35, 200, 245], dtype=np.uint8)
+        bg_bgr = np.median(flat, axis=0).astype(np.uint8)
 
-    search_x1 = max(0, x1 - int(W * 0.06))
-    search_y1 = max(0, y1 - 18)
-    search_x2 = min(W, x2 + int(W * 0.06))
-    search_y2 = min(H, y2 + 18)
+    # تشخیص دقیق پیکسل‌های حروف داخل کپسول، بدون دست زدن به لبه‌های بیرونی کپسول
+    diff = np.linalg.norm(roi.astype(np.int16) - bg_bgr.astype(np.int16), axis=2)
+    text_pixels_mask = (diff > 35).astype(np.uint8) * 255
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    text_pixels_mask = cv2.dilate(text_pixels_mask, kernel, iterations=1)
 
-    roi = bgr_np[search_y1:search_y2, search_x1:search_x2].astype(np.int16)
-    diff = np.linalg.norm(roi - bg_bgr.astype(np.int16), axis=2)
-    same_color_mask = (diff < 42).astype(np.uint8) * 255
+    roi_cleaned = roi.copy()
+    roi_cleaned[text_pixels_mask > 0] = bg_bgr
+    bgr_np[ty1:ty2, tx1:tx2] = roi_cleaned
 
-    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (25, 15))
-    closed_mask = cv2.morphologyEx(same_color_mask, cv2.MORPH_CLOSE, kernel)
-
-    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(closed_mask)
-    best_box = None
-    best_area = 0
-    for lbl in range(1, num_labels):
-        lx, ly, lw, lh, area = stats[lbl]
-        if lw >= (x2 - x1) * 0.7 and area > best_area:
-            best_area = area
-            best_box = (search_x1 + lx, search_y1 + ly, search_x1 + lx + lw, search_y1 + ly + lh)
-
-    if best_box is not None:
-        px1, py1, px2, py2 = best_box
-        fill_x1, fill_y1, fill_x2, fill_y2 = px1 + 2, py1 + 2, px2 - 2, py2 - 2
-    else:
-        fill_x1 = max(0, x1 - 12)
-        fill_y1 = max(0, y1 - 6)
-        fill_x2 = min(W, x2 + 12)
-        fill_y2 = min(H, y2 + 6)
-
-    cv2.rectangle(bgr_np, (fill_x1, fill_y1), (fill_x2, fill_y2), bg_bgr.tolist(), -1)
-
+    # رنگ مشکی برای متن روی کپسول زرد
     luminance = 0.114 * bg_bgr[0] + 0.587 * bg_bgr[1] + 0.299 * bg_bgr[2]
-    text_color = (18, 22, 30, 255) if luminance > 135 else (255, 255, 255, 255)
+    text_color = (15, 18, 24, 255) if luminance > 120 else (255, 255, 255, 255)
 
     pil_img = Image.fromarray(cv2.cvtColor(bgr_np, cv2.COLOR_BGR2RGB)).convert("RGBA")
     draw = ImageDraw.Draw(pil_img)
 
-    box_w = max(40, (fill_x2 - fill_x1) - 16)
-    box_h = max(18, fill_y2 - fill_y1)
-    font_size = max(14, min(32, int(box_h * 0.62)))
+    box_w = max(40, (x2 - x1) + 4)
+    box_h = max(16, (y2 - y1))
+    font_size = max(13, min(30, int(box_h * 0.82)))
     font = bot.load_font(bot.BOLD_CANDIDATES, font_size)
-    while draw.textlength(new_text, font=font) > box_w and font_size > 11:
+    while draw.textlength(new_text, font=font) > box_w and font_size > 10:
         font_size -= 1
         font = bot.load_font(bot.BOLD_CANDIDATES, font_size)
 
-    cx = (fill_x1 + fill_x2) // 2 + 4
-    cy = (fill_y1 + fill_y2) // 2
+    cx = (x1 + x2) // 2
+    cy = (y1 + y2) // 2
     draw.text((cx, cy), new_text, font=font, fill=text_color, anchor="mm")
     return pil_img
 
