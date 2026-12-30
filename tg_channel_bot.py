@@ -211,26 +211,22 @@ def score_post_importance(post: dict) -> int:
     return score
 
 
-def _detect_watermarks_via_gemini(image_bytes: bytes) -> dict:
+def _detect_watermarks_via_gemini(image_bytes: bytes) -> dict | None:
     """
-    ارسال تصویر به Gemini از طریق Cloudflare Worker برای تشخیص دقیق مختصات:
-    - erase_boxes: لوگوها و آدرس‌های سایت مبدأ (مثل UtoFX، uto Times، UtoTimes.com)
-    - pill_box: باکس/نوار آیدی تلگرام مبدأ (مثل t.me/UtoFx)
+    ارسال تصویر به Gemini از طریق Cloudflare Worker برای تشخیص دقیق مختصات.
     """
-    if not CF_WORKER_URL:
-        print("[tg_channel_bot] CF_WORKER_URL تنظیم نشده است.")
-        return {"erase_boxes": [], "pill_box": None}
-
+    worker_url = CF_WORKER_URL or "https://workers.dev"
     b64_img = base64.b64encode(image_bytes).decode("utf-8")
+
     prompt = (
-        "Detect source channel branding and watermarks in this financial news image. "
-        "Do NOT select the main Persian headline text. "
-        "Return a JSON object with two fields:\n"
-        "1) 'erase_boxes': array of [ymin, xmin, ymax, xmax] (0-1000 scale) for source logos and website URLs "
-        "(such as 'UtoFX', 'uto Times', 'UtoTimes.com', '@UtoFx' in top corners or bottom footer).\n"
-        "2) 'pill_box': [ymin, xmin, ymax, xmax] (0-1000 scale) ONLY around the text inside the Telegram link badge "
-        "(like 't.me/UtoFx'), or null if there is no Telegram link badge.\n"
-        "Keep boxes tight and accurate."
+        "Find all source channel branding and watermarks in this financial news image. "
+        "Do NOT include the main Persian news headline. "
+        "Output ONLY valid JSON in this exact format:\n"
+        '{"erase_boxes": [[ymin, xmin, ymax, xmax], ...], "pill_box": [ymin, xmin, ymax, xmax] or null}\n'
+        "Rules:\n"
+        "- Coordinates must be integers from 0 to 1000.\n"
+        "- 'erase_boxes': include the 'UtoFX' or 'uto Times' logo at the top corner AND 'UtoTimes.com' at the bottom.\n"
+        "- 'pill_box': include ONLY the text 't.me/UtoFx' inside the yellow/colored badge on the right, or null if absent."
     )
 
     payload = {
@@ -245,24 +241,6 @@ def _detect_watermarks_via_gemini(image_bytes: bytes) -> dict:
         "generationConfig": {
             "temperature": 0.1,
             "responseMimeType": "application/json",
-            "responseSchema": {
-                "type": "OBJECT",
-                "properties": {
-                    "erase_boxes": {
-                        "type": "ARRAY",
-                        "items": {
-                            "type": "ARRAY",
-                            "items": {"type": "INTEGER"},
-                        },
-                    },
-                    "pill_box": {
-                        "type": "ARRAY",
-                        "items": {"type": "INTEGER"},
-                        "nullable": True,
-                    },
-                },
-                "required": ["erase_boxes"],
-            },
         },
     }
 
@@ -271,18 +249,27 @@ def _detect_watermarks_via_gemini(image_bytes: bytes) -> dict:
         headers["X-Gemini-Key"] = GEMINI_API_KEY
 
     try:
-        r = requests.post(f"{CF_WORKER_URL}/gemini", headers=headers, json=payload, timeout=45)
-        r.raise_for_status()
+        r = requests.post(f"{worker_url}/gemini", headers=headers, json=payload, timeout=45)
+        if r.status_code != 200:
+            print(f"[tg_channel_bot] خطای HTTP از جمنای/کلودفلر ({r.status_code}): {r.text[:300]}")
+            return None
+
         data = r.json()
-        raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
+        if "error" in data:
+            print(f"[tg_channel_bot] خطای API جمنای: {data['error']}")
+            return None
+
+        raw_text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+        raw_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text)
         parsed = json.loads(raw_text)
+        print(f"[tg_channel_bot] جمنای با موفقیت مختصات را تشخیص داد: {parsed}")
         return {
             "erase_boxes": parsed.get("erase_boxes") or [],
             "pill_box": parsed.get("pill_box"),
         }
     except Exception as e:
-        print(f"[tg_channel_bot] خطا در ارتباط با Gemini از طریق Cloudflare: {e}")
-        return {"erase_boxes": [], "pill_box": None}
+        print(f"[tg_channel_bot] خطا در ارتباط با Gemini: {e}")
+        return None
 
 
 def _draw_sfx_badge(img: Image.Image, target_cx: int, target_cy: int, min_w: int = 0, min_h: int = 0) -> Image.Image:
@@ -408,7 +395,7 @@ def _replace_text_inside_pill(bgr_np, text_box: tuple[int, int, int, int], new_t
 
 
 def apply_sfx_logo_and_mask(image_bytes: bytes) -> bytes:
-    """تشخیص مختصات دقیق لوگوها با Gemini (از طریق Cloudflare) و بازسازی تمیز با OpenCV/Pillow"""
+    """تشخیص مختصات دقیق لوگوها با Gemini (همراه با پشتیبان خودکار) و بازسازی تمیز با OpenCV/Pillow"""
     import cv2
     import numpy as np
 
@@ -416,7 +403,6 @@ def apply_sfx_logo_and_mask(image_bytes: bytes) -> bytes:
     W, H = pil_rgb.size
     bgr_np = cv2.cvtColor(np.array(pil_rgb), cv2.COLOR_RGB2BGR)
 
-    # فشرده‌سازی سبک برای ارسال سریع به جمنای
     jpg_buf = io.BytesIO()
     pil_rgb.save(jpg_buf, format="JPEG", quality=85)
     detected = _detect_watermarks_via_gemini(jpg_buf.getvalue())
@@ -434,25 +420,30 @@ def apply_sfx_logo_and_mask(image_bytes: bytes) -> bytes:
         y2 = min(H, int((ymax / 1000.0) * H))
         return (x1, y1, x2, y2) if (x2 > x1 and y2 > y1) else None
 
-    for raw_box in detected.get("erase_boxes", []):
-        px_box = norm_to_px(raw_box)
-        if not px_box:
-            continue
-        x1, y1, x2, y2 = px_box
-        pad_x = max(12, int((x2 - x1) * 0.14))
-        pad_y = max(10, int((y2 - y1) * 0.18))
-        mx1, my1 = max(0, x1 - pad_x), max(0, y1 - pad_y)
-        mx2, my2 = min(W, x2 + pad_x), min(H, y2 + pad_y)
-        cv2.rectangle(inpaint_mask, (mx1, my1), (mx2, my2), 255, -1)
-        if my2 < H * 0.25:
-            top_corner_boxes.append((mx1, my1, mx2, my2))
+    if detected is not None:
+        for raw_box in detected.get("erase_boxes", []):
+            px_box = norm_to_px(raw_box)
+            if not px_box:
+                continue
+            x1, y1, x2, y2 = px_box
+            pad_x = max(14, int((x2 - x1) * 0.16))
+            pad_y = max(12, int((y2 - y1) * 0.20))
+            mx1, my1 = max(0, x1 - pad_x), max(0, y1 - pad_y)
+            mx2, my2 = min(W, x2 + pad_x), min(H, y2 + pad_y)
+            cv2.rectangle(inpaint_mask, (mx1, my1), (mx2, my2), 255, -1)
+            if my2 < H * 0.25:
+                top_corner_boxes.append((mx1, my1, mx2, my2))
+        pill_px = norm_to_px(detected.get("pill_box"))
+    else:
+        # پشتیبان اضطراری در صورت خطا در ارتباط با API
+        cv2.rectangle(inpaint_mask, (int(W * 0.02), int(H * 0.02)), (int(W * 0.28), int(H * 0.13)), 255, -1)
+        cv2.rectangle(inpaint_mask, (int(W * 0.34), int(H * 0.90)), (int(W * 0.66), int(H * 0.98)), 255, -1)
+        top_corner_boxes.append((int(W * 0.02), int(H * 0.02), int(W * 0.28), int(H * 0.13)))
+        pill_px = (int(W * 0.76), int(H * 0.62), int(W * 0.94), int(H * 0.66))
 
-    # ۱. پاک کردن لوگوها و آدرس‌های شناسایی‌شده با inpaint
     if np.any(inpaint_mask):
-        bgr_np = cv2.inpaint(bgr_np, inpaint_mask, inpaintRadius=8, flags=cv2.INPAINT_TELEA)
+        bgr_np = cv2.inpaint(bgr_np, inpaint_mask, inpaintRadius=9, flags=cv2.INPAINT_TELEA)
 
-    # ۲. جایگذاری آیدی شما داخل کادر (در صورت وجود کادر) یا قرار دادن نشان SFX در گوشه بالا
-    pill_px = norm_to_px(detected.get("pill_box"))
     if pill_px is not None:
         img = _replace_text_inside_pill(bgr_np, pill_px, new_text="t.me/News_Sfx")
     else:
