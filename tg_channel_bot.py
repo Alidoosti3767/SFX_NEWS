@@ -16,10 +16,14 @@ import bot
 
 HERE = bot.HERE
 SEEN_TG_PATH = os.path.join(HERE, "seen_tg.json")
+DIGEST_FONT_PATH = os.path.join(HERE, "digest_font.ttf")
+CUSTOM_BG_PATH = os.path.join(HERE, "bg_digest (2).png")
 SOURCE_CHANNEL = os.getenv("SOURCE_TG_CHANNEL", "UtoFx").strip().lstrip("@")
 TARGET_CHAT_ID = "@News_Sfx"
 FOOTER_TAGS = "\n\n🆔 @Signal_sfx\n🆔 @News_Sfx"
-DAILY_MAX_POSTS = int(os.getenv("DAILY_MAX_TG_POSTS", "5"))
+
+MIN_INTERVAL_SECONDS = (3 * 3600) - 300
+MAX_ALBUM_SIZE = 10
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36",
@@ -30,11 +34,18 @@ TG_BASE = "https://t." + "me/"
 _OCR_READER = None
 
 PROMO_LINE_PATTERNS = [
-    r"utofx", r"utotimes", r"uto\s*fx", r"یوتو\s*فاکس", r"یوتو\s*فارکس", r"یوتو\s*تایمز", r"یوتوکست",
+    r"utofx", r"utotimes", r"uto\s*fx", r"یوتو\s*فاکس", r"یوتو\s*فارکس", r"یوتو\s*تایمز",
     r"t\.me/", r"telegram\.me/", r"@[a-z0-9_]{3,}",
     r"عضویت در کانال", r"لینک کانال", r"کانال تلگرام ما", r"همراه ما باشید",
     r"ثبت[\s‌]*نام", r"بونوس", r"کد معرف", r"کش[\s‌]*بک", r"بروکر"
 ]
+
+SINGLE_POST_MARKUP = json.dumps({
+    "inline_keyboard": [
+        [{"text": "🚀سیگنال رایگان | ترید فارکس🚀", "url": f"{TG_BASE}Signal_sfx"}],
+        [{"text": "🟡 (SFX) سیگنال و تحلیل لحظه‌ای انس طلا 🟡", "url": f"{TG_BASE}News_Sfx"}],
+    ]
+}, ensure_ascii=False)
 
 def _get_ocr_reader():
     global _OCR_READER
@@ -43,36 +54,20 @@ def _get_ocr_reader():
         _OCR_READER = easyocr.Reader(["en"], gpu=False, verbose=False)
     return _OCR_READER
 
-def _today_str() -> str:
-    return datetime.now(ZoneInfo(bot.TZ_NAME)).strftime("%Y-%m-%d")
-
 def load_seen_tg_data():
-    today = _today_str()
     try:
         with open(SEEN_TG_PATH, encoding="utf-8") as f:
             data = json.load(f)
     except (FileNotFoundError, ValueError):
         data = {}
+    return data.get("ids", []), float(data.get("last_album_ts", 0))
 
-    ids = data.get("ids", [])
-    if data.get("daily_date") != today:
-        return ids, 0
-    return ids, int(data.get("daily_count", 0))
-
-def load_seen_tg():
-    ids, _ = load_seen_tg_data()
-    return ids
-
-def save_seen_tg(ids, daily_count=None):
-    _, current_count = load_seen_tg_data()
-    if daily_count is None:
-        daily_count = current_count
+def save_seen_tg(ids, last_album_ts):
     with open(SEEN_TG_PATH, "w", encoding="utf-8") as f:
         json.dump(
             {
                 "ids": ids[-600:],
-                "daily_date": _today_str(),
-                "daily_count": daily_count,
+                "last_album_ts": last_album_ts,
             },
             f,
             ensure_ascii=False,
@@ -80,8 +75,8 @@ def save_seen_tg(ids, daily_count=None):
         )
 
 def clean_brand_and_links(text: str) -> str:
-    text = re.sub(r"یوتو\s*(?:کست|فارکس|فاکس|تایمز)", "اس اف ایکس", text, flags=re.IGNORECASE)
-    text = re.sub(r"\bUto\s*(?:Fx|Times)\b", "اس اف ایکس", text, flags=re.IGNORECASE)
+    text = re.sub(r"یوتو\s*(?:کست|فارکس|فاکس|تایمز)(?:\s*\.\.\.)?", "اس اف ایکس نیوز", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bUto\s*(?:Fx|Times)\b", "اس اف ایکس نیوز", text, flags=re.IGNORECASE)
     text = re.sub(r"@[A-Za-z0-9_]{3,}", "", text)
     text = re.sub(r"(?:https?://)?(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)/\S+", "", text, flags=re.IGNORECASE)
     return text
@@ -93,7 +88,7 @@ def element_to_tg_html(node) -> str:
         return ""
     name = node.name.lower()
     if name == "br":
-        return chr(10)
+        return "\n"
     if name == "i" and "emoji" in (node.get("class") or []):
         return html.escape(node.get_text(), quote=False)
 
@@ -103,9 +98,7 @@ def element_to_tg_html(node) -> str:
         if any(bad in href for bad in ("t.me", "telegram.me", "utofx", "utotimes", "ref=", "aff=", "register", "signup", "bonus")):
             return ""
         cleaned_link_txt = clean_brand_and_links(link_text).strip()
-        if not cleaned_link_txt:
-            return ""
-        return html.escape(cleaned_link_txt, quote=False)
+        return html.escape(cleaned_link_txt, quote=False) if cleaned_link_txt else ""
 
     children_html = "".join(element_to_tg_html(child) for child in node.children)
     if name in ("b", "strong"):
@@ -132,6 +125,9 @@ def format_message_html(text_el) -> str:
     filtered_lines = []
     for ln in lines:
         plain_ln = BeautifulSoup(ln, "html.parser").get_text().strip()
+        if "اس اف ایکس نیوز" in plain_ln and "🎙" in plain_ln:
+            filtered_lines.append("| 🎙 اس اف ایکس نیوز")
+            continue
         if plain_ln and any(re.search(pat, plain_ln, flags=re.IGNORECASE) for pat in PROMO_LINE_PATTERNS):
             continue
         filtered_lines.append(ln)
@@ -145,7 +141,7 @@ def format_message_html(text_el) -> str:
         else:
             empty_streak = 0
             cleaned_lines.append(ln)
-    return chr(10).join(cleaned_lines).strip()
+    return "\n".join(cleaned_lines).strip()
 
 def safe_truncate_html(html_str: str, max_len: int) -> str:
     if len(html_str) <= max_len:
@@ -157,18 +153,24 @@ def is_promo_or_ad_post(msg_div, raw_text: str) -> bool:
     if "🔗" in raw_text:
         return True
     promo_keywords = (
-        "ثبت‌نام و فعال",
-        "ثبت نام و فعال",
-        "بونوس",
-        "پشتیبانی و فعال",
-        "حساب‌های قابل استفاده",
-        "کد معرف",
-        "لینک ثبت",
-        "کمیسیون",
-        "کش‌بک",
+        "ثبت‌نام و فعال", "ثبت نام و فعال", "بونوس", "پشتیبانی و فعال",
+        "حساب‌های قابل استفاده", "کد معرف", "لینک ثبت", "کمیسیون", "کش‌بک",
+        "قطب‌نمای بازار", "قطب نمای بازار",
+        "مهم‌ترین اتفاقات نیمه اول", "مهمترین اتفاقات نیمه اول",
+        "مهم‌ترین اتفاقات نیمه دوم", "مهمترین اتفاقات نیمه دوم",
     )
     if any(kw in raw_text for kw in promo_keywords):
         return True
+
+    low_text = raw_text.lower()
+    data_release_keywords = (
+        "پیش‌بینی", "پیش بینی", "واقعی:", "قبلی:",
+        "actual:", "forecast:", "previous:",
+        "نتیجه واقعی", "عدد واقعی", "میزان قبلی", "میزان پیش‌بینی", "میزان پیش بینی",
+    )
+    if sum(1 for kw in data_release_keywords if kw in low_text) >= 2:
+        return True
+
     text_el = msg_div.select_one(".tgme_widget_message_text")
     if text_el:
         for a_tag in text_el.select("a[href]"):
@@ -179,33 +181,29 @@ def is_promo_or_ad_post(msg_div, raw_text: str) -> bool:
 
 def has_blocked_media(msg_div) -> bool:
     blocked_selectors = (
-        ".tgme_widget_message_voice",
-        ".tgme_widget_message_audio",
-        ".tgme_widget_message_video_wrap",
-        ".tgme_widget_message_video",
-        ".tgme_widget_message_roundvideo_wrap",
-        ".tgme_widget_message_roundvideo",
-        "video",
-        "audio",
+        ".tgme_widget_message_voice", ".tgme_widget_message_audio",
+        ".tgme_widget_message_video_wrap", ".tgme_widget_message_video",
+        ".tgme_widget_message_roundvideo_wrap", ".tgme_widget_message_roundvideo",
+        "video", "audio",
     )
     return any(msg_div.select_one(sel) is not None for sel in blocked_selectors)
 
-def build_smart_reply_markup(html_text: str) -> str:
-    txt = html_text.lower()
-    if any(w in txt for w in ("طلا", "انس", "xau", "gold")):
-        btn2_text = "🟡 سیگنال و تحلیل لحظه‌ای انس طلا (SFX)"
-    elif any(w in txt for w in ("بیت‌کوین", "بیت کوین", "کریپتو", "ارز دیجیتال", "اتریوم", "btc")):
-        btn2_text = "₿ تحلیل فوری بیت‌کوین و آلت‌کوین‌ها (SFX)"
-    elif any(w in txt for w in ("جنگ", "حمله", "فوری", "نفت", "ترامپ", "فدرال")):
-        btn2_text = "🚨 پوشش لحظه‌ای اخبار فوری و ژئوپلیتیک"
-    else:
-        btn2_text = "⚡ اخبار فوری فارکس و کریپتو (SFX)"
-    return json.dumps({
-        "inline_keyboard": [
-            [{"text": "🚀سیگنال رایگان | ترید فارکس🚀", "url": f"{TG_BASE}Signal_sfx"}],
-            [{"text": btn2_text, "url": f"{TG_BASE}News_Sfx"}],
-        ]
-    }, ensure_ascii=False)
+def score_post_importance(post: dict) -> int:
+    plain = BeautifulSoup(post.get("html", ""), "html.parser").get_text(" ").lower()
+    score = 0
+    if post.get("photo_url"):
+        score += 15
+    high_impact_words = (
+        "فوری", "هشدار", "طلا", "انس", "xau", "فدرال رزرو", "پاول", "نرخ بهره",
+        "ترامپ", "تورم", "بیت‌کوین", "بیت کوین", "btc", "نفت", "جنگ", "حمله",
+        "تحریم", "تعرفه", "رکورد", "سقوط", "جهش", "بانک مرکزی", "دلار",
+    )
+    for kw in high_impact_words:
+        if kw in plain:
+            score += 10
+    if len(plain) > 180:
+        score += 5
+    return score
 
 def _draw_sfx_badge(img: Image.Image, target_cx: int, target_cy: int, min_w: int = 0, min_h: int = 0) -> Image.Image:
     W, H = img.size
@@ -329,6 +327,102 @@ def apply_sfx_logo_and_mask(image_bytes: bytes) -> bytes:
     img.convert("RGB").save(out, "PNG", optimize=True)
     return out.getvalue()
 
+def extract_clean_slide_title(html_body: str) -> str:
+    plain = BeautifulSoup(html_body, "html.parser").get_text("\n")
+    for ln in plain.splitlines():
+        cleaned_ln = re.sub(
+            r"[^\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFFa-zA-Z0-9\s\.\،\:\؛\؟\!\-\(\)\/\%\«\»]",
+            "",
+            ln,
+        )
+        cleaned_ln = re.sub(r"\s+", " ", cleaned_ln).strip()
+        if len(cleaned_ln) >= 6:
+            return cleaned_ln
+    return "خبر فوری بازارهای مالی"
+
+def render_text_slide(html_body: str, slide_num: int, total_slides: int, now_ir: datetime, is_featured: bool = False) -> bytes:
+    W, H = 1080, 1350
+    pad = 62
+    bg_file = CUSTOM_BG_PATH if os.path.exists(CUSTOM_BG_PATH) else bot.BG_PATH
+
+    bg = Image.open(bg_file).convert("RGB")
+    s = max(W / bg.width, H / bg.height)
+    bg = bg.resize((int(bg.width * s) + 1, int(bg.height * s) + 1), Image.LANCZOS)
+    bg = bg.crop(((bg.width - W) // 2, (bg.height - H) // 2, (bg.width - W) // 2 + W, (bg.height - H) // 2 + H))
+    img = bg.convert("RGBA")
+    d = ImageDraw.Draw(img)
+
+    ac = (245, 185, 65)
+    slide_fonts = [DIGEST_FONT_PATH] + bot.BOLD_CANDIDATES
+    f_page = bot.load_font(bot.BOLD_CANDIDATES, 24)
+    f_head = bot.load_font(slide_fonts, 36)
+    f_body = bot.load_font(slide_fonts, 34)
+    f_foot = bot.load_font(slide_fonts, 22)
+
+    if is_featured:
+        d.rounded_rectangle((W - pad - 155, 58, W - pad, 102), radius=21, fill=(24, 28, 36, 235), outline=(*ac, 220), width=2)
+        d.text((W - pad - 77, 80), "BREAKING", font=f_page, fill=ac, anchor="mm")
+        header_txt = f"خبر مهم بازار  •  {now_ir.strftime('%Y/%m/%d')}  •  ساعت {now_ir.strftime('%H:%M')}"
+    else:
+        d.rounded_rectangle((W - pad - 115, 58, W - pad, 102), radius=21, fill=(24, 28, 36, 235), outline=(*ac, 220), width=2)
+        d.text((W - pad - 57, 80), f"{slide_num} / {total_slides}", font=f_page, fill=ac, anchor="mm")
+        header_txt = f"بسته خبری بازار  •  {now_ir.strftime('%Y/%m/%d')}  •  ساعت {now_ir.strftime('%H:%M')}"
+
+    d.text((W // 2, 245), header_txt, font=f_head, fill=(255, 222, 110), anchor="mm", direction="rtl", language="fa")
+
+    first_line = extract_clean_slide_title(html_body)
+
+    max_w = W - 2 * pad - 80
+    lines, cur = [], ""
+    for w in first_line.split():
+        cand = (cur + " " + w).strip()
+        if d.textlength(cand, font=f_body, direction="rtl", language="fa") <= max_w:
+            cur = cand
+        else:
+            if cur:
+                lines.append(cur)
+            cur = w
+    if cur:
+        lines.append(cur)
+    lines = lines[:7]
+
+    lh = 56
+    card_top = 330
+    card_h = 110 + len(lines) * lh
+    cl = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ImageDraw.Draw(cl).rounded_rectangle((pad, card_top, W - pad, card_top + card_h), radius=22, fill=(24, 28, 36, 220), outline=(*ac, 180), width=2)
+    img = Image.alpha_composite(img, cl)
+    d = ImageDraw.Draw(img)
+
+    ty = card_top + 55
+    for line in lines:
+        d.text((W // 2, ty), line, font=f_body, fill=(250, 252, 255), anchor="ma", direction="rtl", language="fa")
+        ty += lh
+
+    if not is_featured and slide_num < total_slides:
+        d.text((W // 2, card_top + card_h + 48), "⬅️ برای مطالعه خبر بعدی ورق بزنید", font=f_foot, fill=ac, anchor="mm", direction="rtl", language="fa")
+
+    fl = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ImageDraw.Draw(fl).rounded_rectangle((pad, H - 108, W - pad, H - 44), radius=18, fill=(20, 24, 32, 240), outline=(*ac, 180), width=1)
+    img = Image.alpha_composite(img, fl)
+    d = ImageDraw.Draw(img)
+
+    d.text((W - pad - 26, H - 76), "تحلیل لحظه‌ای و سیگنال رایگان در تلگرام:", font=f_foot, fill=(235, 242, 252, 255), anchor="rm", direction="rtl", language="fa")
+    d.text((pad + 26, H - 76), "@News_Sfx  |  @Signal_sfx", font=f_foot, fill=ac, anchor="lm")
+
+    out = io.BytesIO()
+    img.convert("RGB").save(out, "PNG", optimize=True)
+    return out.getvalue()
+
+def build_post_image(post: dict, slide_num: int, total_slides: int, now_ir: datetime, is_featured: bool = False) -> bytes:
+    if post["photo_url"]:
+        try:
+            raw_img = requests.get(post["photo_url"], headers=HEADERS, timeout=30).content
+            return apply_sfx_logo_and_mask(raw_img)
+        except Exception as e:
+            print(f"[tg_channel_bot] خطا در عکس {post['id']}، ساخت اسلاید متنی: {e}")
+    return render_text_slide(post["html"], slide_num, total_slides, now_ir, is_featured=is_featured)
+
 def fetch_channel_posts(channel: str):
     r = requests.get(f"{TG_BASE}s/{channel}", headers=HEADERS, timeout=30)
     r.raise_for_status()
@@ -338,7 +432,8 @@ def fetch_channel_posts(channel: str):
         post_id = msg_div.get("data-post", "").strip()
         if not post_id:
             continue
-        for reply_block in msg_div.select(".tgme_widget_message_reply"):
+
+        for reply_block in msg_div.select(".tgme_widget_message_reply, .tgme_widget_message_forwarded_from"):
             reply_block.decompose()
 
         if has_blocked_media(msg_div):
@@ -366,24 +461,39 @@ def fetch_channel_posts(channel: str):
         posts.append({"id": post_id, "html": formatted_html, "photo_url": photo_url, "skip": False})
     return posts
 
-def send_text_message(html_body: str, reply_markup: str):
-    api_base = "https://api." + "telegram.org/bot"
-    r = requests.post(
-        f"{api_base}{bot.BOT_TOKEN}/sendMessage",
-        data={"chat_id": TARGET_CHAT_ID, "text": html_body, "parse_mode": "HTML", "disable_web_page_preview": True, "reply_markup": reply_markup},
-        timeout=30,
-    )
-    r.raise_for_status()
-
-def send_rebranded_photo(photo_url: str, caption_html: str, reply_markup: str):
-    raw_img = requests.get(photo_url, headers=HEADERS, timeout=30).content
-    branded_png = apply_sfx_logo_and_mask(raw_img)
+def send_single_post(png_bytes: bytes, caption_html: str):
     api_base = "https://api." + "telegram.org/bot"
     r = requests.post(
         f"{api_base}{bot.BOT_TOKEN}/sendPhoto",
-        data={"chat_id": TARGET_CHAT_ID, "caption": caption_html, "parse_mode": "HTML", "reply_markup": reply_markup},
-        files={"photo": ("news.png", branded_png, "image/png")},
+        data={"chat_id": TARGET_CHAT_ID, "caption": caption_html, "parse_mode": "HTML", "reply_markup": SINGLE_POST_MARKUP},
+        files={"photo": ("news.png", png_bytes, "image/png")},
         timeout=60,
+    )
+    r.raise_for_status()
+
+def send_album_posts(slides: list[dict]):
+    api_base = "https://api." + "telegram.org/bot"
+    media = []
+    files = {}
+
+    for idx, sl in enumerate(slides):
+        file_key = f"slide_{idx}"
+        files[file_key] = (f"slide_{idx}.png", sl["png"], "image/png")
+        media.append({
+            "type": "photo",
+            "media": f"attach://{file_key}",
+            "caption": sl["caption"],
+            "parse_mode": "HTML",
+        })
+
+    r = requests.post(
+        f"{api_base}{bot.BOT_TOKEN}/sendMediaGroup",
+        data={
+            "chat_id": TARGET_CHAT_ID,
+            "media": json.dumps(media, ensure_ascii=False),
+        },
+        files=files,
+        timeout=90,
     )
     r.raise_for_status()
 
@@ -391,63 +501,86 @@ def check_and_forward():
     posts = fetch_channel_posts(SOURCE_CHANNEL)
     if not posts:
         return 0
-    seen, daily_count = load_seen_tg_data()
+
+    seen, last_album_ts = load_seen_tg_data()
     if not os.path.exists(SEEN_TG_PATH):
-        save_seen_tg([p["id"] for p in posts], 0)
+        save_seen_tg([p["id"] for p in posts], time.time())
+        print("[tg_channel_bot] اجرای اول: پست‌های قبلی ثبت شدند.")
         return 0
 
-    if daily_count >= DAILY_MAX_POSTS:
-        print(f"[tg_channel_bot] سقف مجاز روزانه ({DAILY_MAX_POSTS}/{DAILY_MAX_POSTS}) تکمیل شده است.")
+    elapsed = time.time() - last_album_ts
+    if last_album_ts > 0 and elapsed < MIN_INTERVAL_SECONDS:
+        rem_mins = int((MIN_INTERVAL_SECONDS - elapsed) / 60)
+        print(f"[tg_channel_bot] هنوز زمان نوبت بعدی نرسیده است (حدود {rem_mins} دقیقه باقی‌مانده).")
         return 0
 
     seen_set = set(seen)
     new_posts = [p for p in posts if p["id"] not in seen_set]
     if not new_posts:
+        print("[tg_channel_bot] در ۳ ساعت گذشته خبر جدیدی منتشر نشده است.")
         return 0
 
-    sent_count = 0
+    valid_posts = []
     for p in new_posts:
-        if daily_count >= DAILY_MAX_POSTS:
-            print(f"[tg_channel_bot] به سقف روزانه {DAILY_MAX_POSTS} پست رسیدیم؛ بقیه پست‌ها متوقف شدند.")
-            break
-        try:
-            if p.get("skip"):
-                seen.append(p["id"])
-                save_seen_tg(seen, daily_count)
-                print(f"[tg_channel_bot] رد شد ({p.get('reason')}): {p['id']}")
-                continue
-
-            body_html = p["html"]
-            markup = build_smart_reply_markup(body_html)
-            footer_escaped = html.escape(FOOTER_TAGS, quote=False)
-
-            if p["photo_url"]:
-                max_len = 1024 - len(footer_escaped)
-                caption = (safe_truncate_html(body_html, max_len) + footer_escaped) if body_html else footer_escaped.strip()
-                try:
-                    send_rebranded_photo(p["photo_url"], caption, markup)
-                except Exception as img_err:
-                    print(f"[tg_channel_bot] خطا در پردازش عکس {p['id']}، ارسال به صورت متنی: {img_err}")
-                    if body_html:
-                        send_text_message(safe_truncate_html(body_html, 4096 - len(footer_escaped)) + footer_escaped, markup)
-            else:
-                if not body_html:
-                    seen.append(p["id"])
-                    save_seen_tg(seen, daily_count)
-                    continue
-                max_len = 4096 - len(footer_escaped)
-                send_text_message(safe_truncate_html(body_html, max_len) + footer_escaped, markup)
-
+        if p.get("skip"):
             seen.append(p["id"])
-            daily_count += 1
-            save_seen_tg(seen, daily_count)
-            sent_count += 1
-            print(f"[tg_channel_bot] منتشر شد ({daily_count}/{DAILY_MAX_POSTS}): {p['id']}")
-            time.sleep(1.2)
-        except Exception as e:
-            print(f"[tg_channel_bot] خطا در پست {p['id']}: {e}")
+            print(f"[tg_channel_bot] رد شد ({p.get('reason')}): {p['id']}")
             continue
-    return sent_count
+        if not p["html"] and not p["photo_url"]:
+            seen.append(p["id"])
+            continue
+        valid_posts.append(p)
+
+    if not valid_posts:
+        save_seen_tg(seen, last_album_ts)
+        return 0
+
+    now_ir = datetime.now(ZoneInfo(bot.TZ_NAME))
+    footer_escaped = html.escape(FOOTER_TAGS, quote=False)
+
+    featured_post = max(valid_posts, key=score_post_importance)
+    remaining_posts = [p for p in valid_posts if p["id"] != featured_post["id"]][-MAX_ALBUM_SIZE:]
+
+    try:
+        feat_png = build_post_image(featured_post, 1, 1, now_ir, is_featured=True)
+        feat_body = featured_post["html"] or "📊 خبر مهم بازارهای مالی"
+        feat_caption = safe_truncate_html(feat_body, 1024 - len(footer_escaped)) + footer_escaped
+        send_single_post(feat_png, feat_caption)
+        print(f"[tg_channel_bot] ۱ خبر مهم به صورت تک‌پست دکمه‌دار منتشر شد: {featured_post['id']}")
+
+        if remaining_posts:
+            total_slides = len(remaining_posts)
+            slides = []
+            for idx, p in enumerate(remaining_posts, start=1):
+                png_bytes = build_post_image(p, idx, total_slides, now_ir, is_featured=False)
+                if idx == 1 and total_slides > 1:
+                    header = f"🗂 <b>بسته خبری ۳ ساعته بازار ({total_slides} خبر)</b>  |  اسلاید ۱ از {total_slides}\n\n"
+                elif total_slides > 1:
+                    header = f"📌 <b>خبر {idx} از {total_slides}</b>\n\n"
+                else:
+                    header = ""
+
+                body_html = p["html"] or "📊 تصویر خبری بازار"
+                max_len = 1024 - len(header) - len(footer_escaped)
+                caption = header + safe_truncate_html(body_html, max_len) + footer_escaped
+                slides.append({"id": p["id"], "png": png_bytes, "caption": caption})
+
+            if len(slides) == 1:
+                send_single_post(slides[0]["png"], slides[0]["caption"])
+                print("[tg_channel_bot] ۱ خبر باقی‌مانده نیز منتشر شد.")
+            else:
+                send_album_posts(slides)
+                print(f"[tg_channel_bot] بقیه اخبار در قالب آلبوم {len(slides)} اسلایدی منتشر شدند!")
+
+        for p in valid_posts:
+            if p["id"] not in seen:
+                seen.append(p["id"])
+        save_seen_tg(seen, time.time())
+        return 1 + len(remaining_posts)
+
+    except Exception as e:
+        print(f"[tg_channel_bot] خطا در ارسال پست‌ها: {e}")
+        return 0
 
 if __name__ == "__main__":
     check_and_forward()
