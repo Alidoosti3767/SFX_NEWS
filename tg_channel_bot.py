@@ -47,12 +47,14 @@ SINGLE_POST_MARKUP = json.dumps({
     ]
 }, ensure_ascii=False)
 
+
 def _get_ocr_reader():
     global _OCR_READER
     if _OCR_READER is None:
         import easyocr
         _OCR_READER = easyocr.Reader(["en"], gpu=False, verbose=False)
     return _OCR_READER
+
 
 def load_seen_tg_data():
     try:
@@ -61,6 +63,7 @@ def load_seen_tg_data():
     except (FileNotFoundError, ValueError):
         data = {}
     return data.get("ids", []), float(data.get("last_album_ts", 0))
+
 
 def save_seen_tg(ids, last_album_ts):
     with open(SEEN_TG_PATH, "w", encoding="utf-8") as f:
@@ -74,12 +77,14 @@ def save_seen_tg(ids, last_album_ts):
             indent=2,
         )
 
+
 def clean_brand_and_links(text: str) -> str:
     text = re.sub(r"یوتو\s*(?:کست|فارکس|فاکس|تایمز)(?:\s*\.\.\.)?", "اس اف ایکس نیوز", text, flags=re.IGNORECASE)
     text = re.sub(r"\bUto\s*(?:Fx|Times)\b", "اس اف ایکس نیوز", text, flags=re.IGNORECASE)
     text = re.sub(r"@[A-Za-z0-9_]{3,}", "", text)
     text = re.sub(r"(?:https?://)?(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)/\S+", "", text, flags=re.IGNORECASE)
     return text
+
 
 def element_to_tg_html(node) -> str:
     if isinstance(node, NavigableString):
@@ -116,6 +121,7 @@ def element_to_tg_html(node) -> str:
         return f"<blockquote>{inner}</blockquote>" if inner else ""
     return children_html
 
+
 def format_message_html(text_el) -> str:
     if not text_el:
         return ""
@@ -143,11 +149,13 @@ def format_message_html(text_el) -> str:
             cleaned_lines.append(ln)
     return "\n".join(cleaned_lines).strip()
 
+
 def safe_truncate_html(html_str: str, max_len: int) -> str:
     if len(html_str) <= max_len:
         return html_str
     plain = BeautifulSoup(html_str, "html.parser").get_text()
     return html.escape(plain[: max_len - 3] + "...", quote=False)
+
 
 def is_promo_or_ad_post(msg_div, raw_text: str) -> bool:
     if "🔗" in raw_text:
@@ -179,6 +187,7 @@ def is_promo_or_ad_post(msg_div, raw_text: str) -> bool:
                 return True
     return False
 
+
 def has_blocked_media(msg_div) -> bool:
     blocked_selectors = (
         ".tgme_widget_message_voice", ".tgme_widget_message_audio",
@@ -187,6 +196,7 @@ def has_blocked_media(msg_div) -> bool:
         "video", "audio",
     )
     return any(msg_div.select_one(sel) is not None for sel in blocked_selectors)
+
 
 def score_post_importance(post: dict) -> int:
     plain = BeautifulSoup(post.get("html", ""), "html.parser").get_text(" ").lower()
@@ -205,28 +215,35 @@ def score_post_importance(post: dict) -> int:
         score += 5
     return score
 
+
 def _draw_sfx_badge(img: Image.Image, target_cx: int, target_cy: int, min_w: int = 0, min_h: int = 0) -> Image.Image:
     W, H = img.size
-    badge_h = max(34, int(H * 0.052), min_h + 8)
-    circle_pad = max(4, badge_h // 10)
+    badge_h = max(30, min(44, int(H * 0.044)))
+    circle_pad = max(3, badge_h // 10)
     c_size = badge_h - 2 * circle_pad
 
-    f_logo = bot.load_font(bot.BOLD_CANDIDATES, max(15, int(badge_h * 0.54)))
-    f_sub = bot.load_font(bot.FONT_CANDIDATES, max(11, int(badge_h * 0.28)))
+    f_logo = bot.load_font(bot.BOLD_CANDIDATES, max(14, int(badge_h * 0.50)))
+    f_sub = bot.load_font(bot.FONT_CANDIDATES, max(10, int(badge_h * 0.28)))
 
     d = ImageDraw.Draw(img)
     sfx_w = d.textlength("SFX", font=f_logo)
     sub_w = d.textlength("@News_Sfx", font=f_sub)
-    gap_icon_sfx, gap_sfx_sep, gap_sep_sub, right_pad = max(10, badge_h // 4), max(9, badge_h // 4), max(9, badge_h // 4), max(14, badge_h // 3)
-    calc_w = int(circle_pad + c_size + gap_icon_sfx + sfx_w + gap_sfx_sep + 2 + gap_sep_sub + sub_w + right_pad)
-    badge_w = max(calc_w, min_w + 14)
+    gap = max(7, badge_h // 5)
+    calc_w = int(circle_pad + c_size + gap + sfx_w + gap + 2 + gap + sub_w + gap * 1.4)
+    badge_w = min(int(W * 0.30), max(calc_w, min_w))
 
-    margin = max(12, int(W * 0.02))
+    margin = max(12, int(W * 0.018))
     bx1 = max(margin, min(W - margin - badge_w, target_cx - badge_w // 2))
     by1 = max(margin, min(H - margin - badge_h, target_cy - badge_h // 2))
     bx2, by2 = bx1 + badge_w, by1 + badge_h
 
-    d.rounded_rectangle((bx1, by1, bx2, by2), radius=badge_h // 2, fill=(16, 22, 34, 252), outline=(245, 185, 65, 255), width=max(2, badge_h // 18))
+    d.rounded_rectangle(
+        (bx1, by1, bx2, by2),
+        radius=badge_h // 2,
+        fill=(16, 22, 34, 248),
+        outline=(245, 185, 65, 255),
+        width=2,
+    )
 
     cx1, cy1 = bx1 + circle_pad, by1 + circle_pad
     d.ellipse((cx1, cy1, cx1 + c_size, cy1 + c_size), fill=(245, 185, 65, 255))
@@ -238,16 +255,99 @@ def _draw_sfx_badge(img: Image.Image, target_cx: int, target_cy: int, min_w: int
     d.rectangle((mid_x + bar_w, mid_y - c_size // 3, mid_x + bar_w * 2, mid_y + c_size // 5), fill=(15, 20, 32, 255))
 
     text_y = by1 + badge_h // 2
-    text_x = cx1 + c_size + gap_icon_sfx
+    text_x = cx1 + c_size + gap
     d.text((text_x, text_y), "SFX", font=f_logo, fill=(255, 255, 255, 255), anchor="lm")
 
-    sep_x = int(text_x + sfx_w + gap_sfx_sep)
+    sep_x = int(text_x + sfx_w + gap)
     d.line((sep_x, by1 + circle_pad * 2, sep_x, by2 - circle_pad * 2), fill=(245, 185, 65, 180), width=1)
-    d.text((sep_x + 2 + gap_sep_sub, text_y), "@News_Sfx", font=f_sub, fill=(220, 228, 245, 250), anchor="lm")
+    d.text((sep_x + 2 + gap, text_y), "@News_Sfx", font=f_sub, fill=(220, 228, 245, 250), anchor="lm")
     return img
 
+
+def _replace_text_inside_pill(bgr_np, text_box: tuple[int, int, int, int], new_text: str = "t.me/News_Sfx"):
+    """
+    تشخیص رنگ پس‌زمینه کادر اطراف آیدی (زرد یا هر رنگ دیگری)،
+    پر کردن کامل کادر با همان رنگ و نوشتن آیدی کانال شما با استایل هماهنگ داخل آن.
+    """
+    import cv2
+    import numpy as np
+
+    H, W = bgr_np.shape[:2]
+    x1, y1, x2, y2 = text_box
+
+    # نمونه‌برداری از نوار باریک بالا و پایین حروف داخل کادر برای یافتن رنگ دقیق زمینه کادر
+    sample_strips = []
+    for sy1, sy2 in [(max(0, y1 - 7), max(0, y1 - 2)), (min(H, y2 + 2), min(H, y2 + 7))]:
+        if sy2 > sy1 and x2 > x1:
+            sample_strips.append(bgr_np[sy1:sy2, x1:x2].reshape(-1, 3))
+
+    if sample_strips:
+        samples = np.vstack(sample_strips)
+        bg_bgr = np.median(samples, axis=0).astype(np.uint8)
+    else:
+        bg_bgr = np.array([35, 200, 245], dtype=np.uint8)
+
+    # پیدا کردن مرزهای واقعی کادر که هم‌رنگ bg_bgr هستند
+    search_x1 = max(0, x1 - int(W * 0.06))
+    search_y1 = max(0, y1 - 18)
+    search_x2 = min(W, x2 + int(W * 0.06))
+    search_y2 = min(H, y2 + 18)
+
+    roi = bgr_np[search_y1:search_y2, search_x1:search_x2].astype(np.int16)
+    diff = np.linalg.norm(roi - bg_bgr.astype(np.int16), axis=2)
+    same_color_mask = (diff < 42).astype(np.uint8) * 255
+
+    # بستن شکاف‌های مربوط به حروف و آیکون داخل کادر
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (25, 15))
+    closed_mask = cv2.morphologyEx(same_color_mask, cv2.MORPH_CLOSE, kernel)
+
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(closed_mask)
+    best_box = None
+    best_area = 0
+    for lbl in range(1, num_labels):
+        lx, ly, lw, lh, area = stats[lbl]
+        if lw >= (x2 - x1) * 0.7 and area > best_area:
+            best_area = area
+            best_box = (search_x1 + lx, search_y1 + ly, search_x1 + lx + lw, search_y1 + ly + lh)
+
+    if best_box is not None:
+        px1, py1, px2, py2 = best_box
+        fill_x1 = px1 + 2
+        fill_y1 = py1 + 2
+        fill_x2 = px2 - 2
+        fill_y2 = py2 - 2
+    else:
+        fill_x1 = max(0, x1 - 12)
+        fill_y1 = max(0, y1 - 6)
+        fill_x2 = min(W, x2 + 12)
+        fill_y2 = min(H, y2 + 6)
+
+    # پر کردن یکدست متن قبلی با رنگ دقیق خود کادر
+    cv2.rectangle(bgr_np, (fill_x1, fill_y1), (fill_x2, fill_y2), bg_bgr.tolist(), -1)
+
+    # انتخاب رنگ متن متضاد با پس‌زمینه کادر
+    luminance = 0.114 * bg_bgr[0] + 0.587 * bg_bgr[1] + 0.299 * bg_bgr[2]
+    text_color = (18, 22, 30, 255) if luminance > 135 else (255, 255, 255, 255)
+
+    pil_img = Image.fromarray(cv2.cvtColor(bgr_np, cv2.COLOR_BGR2RGB)).convert("RGBA")
+    draw = ImageDraw.Draw(pil_img)
+
+    box_w = max(40, (fill_x2 - fill_x1) - 16)
+    box_h = max(18, fill_y2 - fill_y1)
+    font_size = max(14, min(32, int(box_h * 0.62)))
+    font = bot.load_font(bot.BOLD_CANDIDATES, font_size)
+    while draw.textlength(new_text, font=font) > box_w and font_size > 11:
+        font_size -= 1
+        font = bot.load_font(bot.BOLD_CANDIDATES, font_size)
+
+    cx = (fill_x1 + fill_x2) // 2 + 4
+    cy = (fill_y1 + fill_y2) // 2
+    draw.text((cx, cy), new_text, font=font, fill=text_color, anchor="mm")
+    return pil_img
+
+
 def apply_sfx_logo_and_mask(image_bytes: bytes) -> bytes:
-    """اسکن سراسری کل تصویر با زوم و تقویت کنتراست (بدون وابستگی به رنگ) برای یافتن دقیق آیدی مبدا"""
+    """اسکن سراسری نوشته‌ها با زوم و تقویت کنتراست، جایگزینی هوشمند داخل کادر آیدی و پاک‌سازی لوگوهای مبدأ"""
     import cv2
     import numpy as np
 
@@ -257,86 +357,82 @@ def apply_sfx_logo_and_mask(image_bytes: bytes) -> bytes:
     bgr_np = cv2.cvtColor(rgb_np, cv2.COLOR_RGB2BGR)
 
     inpaint_mask = np.zeros((H, W), dtype=np.uint8)
-    badge_cx, badge_cy = None, None
-    badge_min_w, badge_min_h = 0, 0
+    BRAND_PATTERNS = ("uto", "utofx", "utotimes", "imes", "tim", "t.me", "tme", "times", "fx.com", "@uto", "fx")
 
-    BRAND_PATTERNS = ("uto", "utofx", "utotimes", "t.me", "tme", "times.com", "fx.com", "@uto")
-
-    # تقویت کنتراست تصویر با CLAHE تا نوشته‌های ریز یا کم‌کنتراست روی هر رنگی کاملاً خوانا شوند
     lab = cv2.cvtColor(bgr_np, cv2.COLOR_BGR2LAB)
     l_ch, a_ch, b_lab = cv2.split(lab)
     clahe = cv2.createCLAHE(clipLimit=3.5, tileGridSize=(8, 8))
     enhanced_rgb = cv2.cvtColor(cv2.merge((clahe.apply(l_ch), a_ch, b_lab)), cv2.COLOR_LAB2RGB)
 
     reader = _get_ocr_reader()
+    top_corner_boxes = []
+    pill_text_box = None
 
     def scan_region(img_crop, offset_x: int, offset_y: int, zoom: float):
-        nonlocal badge_cx, badge_cy, badge_min_w, badge_min_h
+        nonlocal pill_text_box
         if img_crop.size == 0:
             return
-        if zoom > 1.0:
-            proc = cv2.resize(img_crop, (0, 0), fx=zoom, fy=zoom, interpolation=cv2.INTER_CUBIC)
-        else:
-            proc = img_crop
-
+        proc = cv2.resize(img_crop, (0, 0), fx=zoom, fy=zoom, interpolation=cv2.INTER_CUBIC) if zoom > 1.0 else img_crop
         try:
-            detections = reader.readtext(proc, text_threshold=0.30, low_text=0.20)
+            detections = reader.readtext(proc, text_threshold=0.22, low_text=0.16)
             for bbox, detected_text, conf in detections:
                 clean_det = re.sub(r"[^a-z0-9@./]", "", detected_text.lower())
-                if any(pat in clean_det for pat in BRAND_PATTERNS):
-                    xs = [(pt[0] / zoom) + offset_x for pt in bbox]
-                    ys = [(pt[1] / zoom) + offset_y for pt in bbox]
+                xs = [(pt[0] / zoom) + offset_x for pt in bbox]
+                ys = [(pt[1] / zoom) + offset_y for pt in bbox]
+                x1, y1, x2, y2 = int(min(xs)), int(min(ys)), int(max(xs)), int(max(ys))
 
-                    pad_x = max(24, int((max(xs) - min(xs)) * 0.32))
-                    pad_y = max(14, int((max(ys) - min(ys)) * 0.45))
-                    x1 = max(0, int(min(xs)) - pad_x)
-                    y1 = max(0, int(min(ys)) - pad_y)
-                    x2 = min(W, int(max(xs)) + pad_x)
-                    y2 = min(H, int(max(ys)) + pad_y)
+                in_top_left = (x2 < W * 0.38 and y2 < H * 0.16 and len(clean_det) >= 2)
+                in_top_right = (x1 > W * 0.62 and y2 < H * 0.16 and len(clean_det) >= 2)
+                is_brand = any(pat in clean_det for pat in BRAND_PATTERNS)
 
-                    if badge_cx is None and ("t.me" in clean_det or "tme" in clean_det or "uto" in clean_det):
-                        badge_cx = (x1 + x2) // 2
-                        badge_cy = (y1 + y2) // 2
-                        badge_min_w = x2 - x1
-                        badge_min_h = y2 - y1
-
-                    cv2.rectangle(inpaint_mask, (x1, y1), (x2, y2), 255, -1)
+                if is_brand or in_top_left or in_top_right:
+                    is_tg_pill = ("t.me" in clean_det or "tme" in clean_det) or (
+                        y1 > H * 0.25 and x1 > W * 0.45 and is_brand
+                    )
+                    if is_tg_pill:
+                        pill_text_box = (x1, y1, x2, y2)
+                    else:
+                        pad_x = max(20, int((x2 - x1) * 0.35))
+                        pad_y = max(14, int((y2 - y1) * 0.40))
+                        mx1, my1 = max(0, x1 - pad_x), max(0, y1 - pad_y)
+                        mx2, my2 = min(W, x2 + pad_x), min(H, y2 + pad_y)
+                        cv2.rectangle(inpaint_mask, (mx1, my1), (mx2, my2), 255, -1)
+                        if in_top_left or in_top_right:
+                            top_corner_boxes.append((mx1, my1, mx2, my2))
         except Exception as e:
-            print(f"[tg_channel_bot] OCR region scan warning: {e}")
+            print(f"[tg_channel_bot] OCR warning: {e}")
 
-    # ۱. اسکن کل تصویر به صورت شبکه‌ای (۴ بخش هم‌پوشان با زوم ۲.۲ برابری)
-    mid_x, mid_y = W // 2, H // 2
-    ov_x, ov_y = int(W * 0.12), int(H * 0.12)
-    tiles = [
-        (0, 0, mid_x + ov_x, mid_y + ov_y),
-        (mid_x - ov_x, 0, W, mid_y + ov_y),
-        (0, mid_y - ov_y, mid_x + ov_x, H),
-        (mid_x - ov_x, mid_y - ov_y, W, H),
-    ]
-    for tx1, ty1, tx2, ty2 in tiles:
-        scan_region(enhanced_rgb[ty1:ty2, tx1:tx2], tx1, ty1, zoom=2.2)
+    # ۱. اسکن گوشه بالا-چپ و بالا-راست با زوم بالا + اسکن کل تصویر
+    tl_w, tl_h = int(W * 0.40), int(H * 0.18)
+    tr_x = int(W * 0.60)
+    scan_region(enhanced_rgb[0:tl_h, 0:tl_w], 0, 0, zoom=2.8)
+    scan_region(enhanced_rgb[0:tl_h, tr_x:W], tr_x, 0, zoom=2.8)
+    scan_region(enhanced_rgb, 0, 0, zoom=1.4)
 
-    # ۲. اسکن تکمیلی کل تصویر بدون برش
-    if not np.any(inpaint_mask):
-        scan_region(enhanced_rgb, 0, 0, zoom=1.2)
-
-    # ۳. محو کردن دقیق ناحیه متن یافت‌شده
+    # ۲. پاک کردن لوگوهای بالا و آدرس پایین با inpaint
     if np.any(inpaint_mask):
-        cleaned_bgr = cv2.inpaint(bgr_np, inpaint_mask, inpaintRadius=9, flags=cv2.INPAINT_TELEA)
-        cleaned_rgb = cv2.cvtColor(cleaned_bgr, cv2.COLOR_BGR2RGB)
-        img = Image.fromarray(cleaned_rgb).convert("RGBA")
-    else:
-        img = pil_rgb.convert("RGBA")
+        bgr_np = cv2.inpaint(bgr_np, inpaint_mask, inpaintRadius=8, flags=cv2.INPAINT_TELEA)
 
-    # ۴. چسباندن نشان SFX دقیقاً روی محل آیدی قبلی (یا بالا سمت چپ در صورت نبود آیدی)
-    if badge_cx is not None and badge_cy is not None:
-        img = _draw_sfx_badge(img, badge_cx, badge_cy, badge_min_w, badge_min_h)
+    # ۳. اگر کادر t.me/... وجود داشت، رنگ کادر را بردار، تمیزش کن و t.me/News_Sfx را داخلش بنویس
+    if pill_text_box is not None:
+        img = _replace_text_inside_pill(bgr_np, pill_text_box, new_text="t.me/News_Sfx")
     else:
-        img = _draw_sfx_badge(img, int(W * 0.16), int(H * 0.055), 0, 0)
+        img = Image.fromarray(cv2.cvtColor(bgr_np, cv2.COLOR_BGR2RGB)).convert("RGBA")
+        if top_corner_boxes:
+            first_b = top_corner_boxes[0]
+            same_side = [b for b in top_corner_boxes if abs(b[0] - first_b[0]) < W * 0.30]
+            ux1 = min(b[0] for b in same_side)
+            uy1 = min(b[1] for b in same_side)
+            ux2 = max(b[2] for b in same_side)
+            uy2 = max(b[3] for b in same_side)
+            img = _draw_sfx_badge(img, (ux1 + ux2) // 2, (uy1 + uy2) // 2, ux2 - ux1, uy2 - uy1)
+        else:
+            img = _draw_sfx_badge(img, int(W * 0.16), int(H * 0.05), 0, 0)
 
     out = io.BytesIO()
     img.convert("RGB").save(out, "PNG", optimize=True)
     return out.getvalue()
+
 
 def extract_clean_slide_title(html_body: str) -> str:
     plain = BeautifulSoup(html_body, "html.parser").get_text("\n")
@@ -350,6 +446,7 @@ def extract_clean_slide_title(html_body: str) -> str:
         if len(cleaned_ln) >= 6:
             return cleaned_ln
     return "خبر فوری بازارهای مالی"
+
 
 def render_text_slide(html_body: str, slide_num: int, total_slides: int, now_ir: datetime, is_featured: bool = False) -> bytes:
     W, H = 1080, 1350
@@ -425,6 +522,7 @@ def render_text_slide(html_body: str, slide_num: int, total_slides: int, now_ir:
     img.convert("RGB").save(out, "PNG", optimize=True)
     return out.getvalue()
 
+
 def build_post_image(post: dict, slide_num: int, total_slides: int, now_ir: datetime, is_featured: bool = False) -> bytes:
     if post["photo_url"]:
         try:
@@ -433,6 +531,7 @@ def build_post_image(post: dict, slide_num: int, total_slides: int, now_ir: date
         except Exception as e:
             print(f"[tg_channel_bot] خطا در عکس {post['id']}، ساخت اسلاید متنی: {e}")
     return render_text_slide(post["html"], slide_num, total_slides, now_ir, is_featured=is_featured)
+
 
 def fetch_channel_posts(channel: str):
     r = requests.get(f"{TG_BASE}s/{channel}", headers=HEADERS, timeout=30)
@@ -472,6 +571,7 @@ def fetch_channel_posts(channel: str):
         posts.append({"id": post_id, "html": formatted_html, "photo_url": photo_url, "skip": False})
     return posts
 
+
 def send_single_post(png_bytes: bytes, caption_html: str):
     api_base = "https://api." + "telegram.org/bot"
     r = requests.post(
@@ -481,6 +581,7 @@ def send_single_post(png_bytes: bytes, caption_html: str):
         timeout=60,
     )
     r.raise_for_status()
+
 
 def send_album_posts(slides: list[dict]):
     api_base = "https://api." + "telegram.org/bot"
@@ -507,6 +608,7 @@ def send_album_posts(slides: list[dict]):
         timeout=90,
     )
     r.raise_for_status()
+
 
 def check_and_forward():
     posts = fetch_channel_posts(SOURCE_CHANNEL)
@@ -592,6 +694,7 @@ def check_and_forward():
     except Exception as e:
         print(f"[tg_channel_bot] خطا در ارسال پست‌ها: {e}")
         return 0
+
 
 if __name__ == "__main__":
     check_and_forward()
